@@ -1,218 +1,93 @@
 ---
 name: jujutsu-vcs
-description: The guide of using Jujutsu instead of Git for version control. Always activate FIRST on any git/VCS operations (commit, status, branch, push, etc.). DO NOT IGNORE.
+description: Inspect VCS status, prepare and split commits, organize commit history, rebase, manage bookmarks branched from main, coordinate parallel workspaces, and recover history with Jujutsu (jj). Always activate FIRST on any VCS operation. Never run raw git mutation commands; stay read-only on status or review requests.
 ---
 
-This skill helps you work with Jujutsu, a Git-compatible VCS featuring a simpler workflow, a more user-friendly CLI, and a lower risk of data loss.
-This skill does not include instructions on workflow; it only introduces jj and teaches you how to use it. You should follow the instructions provided by the user, or the workflow preferences indicated elsewhere in the context.
-By default, jj use Git as its storage backend. This means commits, trees, blobs, and file contents are stored in a regular Git repository for full compatibility with Git remotes, hosting platforms, and existing Git tools, while jj-specific metadata—like bookmarks, the operation log, and change IDs—is kept separately in the .jj/ directory.
+# Jujutsu (`jj`) Workflow
 
-## Identifing JJ Availability
+Use `jj --no-pager` for every VCS command in `.jj` repositories. Never run raw `git` mutation commands (`commit`, `checkout`, `reset`, `push`, `rebase`, `merge`), and pass `--git`, `--stat`, or `-s` on `diff` and `show` to prevent pager or GUI hangs. Never pass `--ignore-immutable` without explicit user approval.
 
-The `.jj` dir excludes itself by `.gitignore` and does not share across the team.
-This means you need to separately check whether JJ is available on the user’s computer.
-Sometimes, the agent tool may not list `.jj` when you try to list files or dirs in the project because it’s in `.gitignore`.
-Hence, running `jj` command is always the most reliable way to determine whether this is a jj repository.
-If you got output like `Error: There is no jj repo in "."` or "command not found", this is not a jj repo.
+Because `.jj/` is gitignored, check availability by running `jj --no-pager status` rather than listing directory entries.
 
-## Key concepts
+## 1. Safety Rules
 
-- **Change**: A logical unit of work with a stable identifier. It represents ongoing development of a feature, fix, or piece of functionality
-- **Change ID**: A unique identifier for a change. You can refer them in a short form of few letters in k-z range (e.g. `uvzonqtw`)
-- **Bookmark**: A bookmark is a named pointer to a commit. They are similar to Git’s branches and even more similar to Mercurial’s bookmarks. Unlike in Git, there is no concept of a "current bookmark"; bookmarks do not move when you create a new commit
-- **Commit**: A snapshot of the files in the repository at a given point in time (technically a tree object), together with some metadata. The word "revision" is used as a synonym for "commit"
-- **Working Copy**: Contains the files you’re currently working on. It is automatically snapshot at the beginning of almost every jj command, thus creating a new working-copy commit if any changes had been made in the working copy
-- **Revsets**: An expression for selecting a set of commits
-- **Filesets**: An expression for selecting a set of file
-	
-## Filesets and Revsets
+- **Read-only requests**: For status checks, worktree reviews, or merge judgments, run only read-only commands (`status`, `log`, `diff --stat`, `show --stat`, `jj git fetch`; delegate line-by-line `diff --git` review to a read-only subagent when called from the coordinator). Do not run `new`, `commit`, `describe`, `rebase`, `squash`, `abandon`, or `push`.
+- **Unrelated dirty files**: Treat existing working-tree changes as authoritative; never commit, edit, or revert unrelated user changes without asking. Run `jj --no-pager new` before starting unrelated edits so separate work never mixes.
+- **Stop immediately if questioned**: If the user questions any VCS action, stop all VCS writes immediately—never run `jj undo` or `jj abandon` silently—and report `jj --no-pager status`.
+- **Primary repo**: Work in the primary `jj` checkout, not stale `git worktree` checkouts.
 
-In cheatsheet below, `[paths]` follows filesets syntax, and symbols like `@`, `x` and `y` can be replaced with any string that follows revsets syntax.
-Note that when using filesets and revsets in command, you may need to enclose them in quotation marks to prevent them being accidentally escaped.
+## 2. Preparing `@`, Branching from `main`, and Commit Format
 
-### Revsets Syntax
+CVSA **never pushes directly to `main`**. All work branches from `main` via a named bookmark and merges through a Pull Request ([github-pr-workflow](../github-pr-workflow/SKILL.md)).
 
-> Hint: Run `jj help -k revsets` to learn more
-
-`@`: working copy, and `@-` for its parent
-Tag name or bookmark name like `v3.1.4` or `feat/my-feature`
-ID like `uvzonqtw` means a specific commit
-`x-`: parents of x
-`x+`: children of x
-`x::y`: descendants of x that are also ancestors of y. Same as git’s `--ancestry-path x..y`
-
-### Filesets Syntax
-
-> Hint: Run `jj help -k filesets` to learn more
-
-By default, the expression `path` is parsed as a glob pattern.
-
-`file:path`: Matches cwd-relative exact file path.
-`glob:pattern`: Matches file paths with cwd-relative Unix-style shell wildcard pattern.
-`glob-i:pattern`: Case insensitive glob.
-`root:path`, `root-glob:pattern`, `root-file:path`: Similar to above, but relative to the workspace (project root)
-
-Examples:  
-`glob:*.c`: all .c files in the current working directory non-recursively.
-`glob:**/*.c`: similar to above one, but matches recursively.
-`src ~ glob:**/*.rs`:
-
-### Shared Syntax
-
-These syntax are available both in revsets and filesets.
-
-- `~` means not, so `~x` matches everything but `x` and `x ~ y` matches x but not y
-- `&` means and, so `x & y` matches intersection of x and y
-- `|` means or, so `x | y` matches union of x and y
-
-## Key differences from Git
-
-1. **Working Copy as a Commit**: No staging area. Files are automatically tracked and added to the current commit every time you run `jj` commands
-2. **Effortless Jumping**: No stash or WIP commits needed. If you want to jump to another branch or commit, just `jj edit` it. There are no "uncommitted changes" blocking you
-3. **Anonymous Branches**: Creating a named branch does not necessarily have to be your first step. You can naturally let the commit tree branch without having to name the branches
-4. **Operation Log**: Every single action—every rebase, every description change, every file edit—is recorded in the operation log. You can run `jj undo` to instantly revert the last command, no matter how complex it was
-5. **First-class Conflicts**: Conflicts are stored in the history. Conflicted states can be further rebased, merged, or backed out. You don’t have to resolve them before you work
-
-## Cheatsheet
-
-This cheatsheet is enough for common operations, organized by function.
-JJ's help doc is comprehensive and easy to understand. Whenever you stuck at somewhere, you can always run `jj help` or pass the `--help` flag to any command to get help on how to use jj.
-
-> **Note**: Use `--no-pager` CLI flag to prevent terminal hanging.
+Always check `@` before editing files:
 
 ```bash
-# Basic Operations
-jj --no-pager status # Show status of working copy, including files changed
-jj --no-pager log --limit n # Show recent n commits
-jj --no-pager log --revisions @ --no-graph --template "description" # See description of working copy
-
-# Diff (always use --git or -s to prevent GUI hang)
-# We exclude lock files using filesets syntax
-jj diff --git '~*.lock' # Show diff of working copy vs parent
-jj diff --git -r x '~*.lock' # Show diff between x and its parent
-jj diff --git [paths] # Show diff for specific paths
-jj diff --git --from x --to y '~*.lock' # Show diff from x to y
-jj diff -s # Show only whether modified, added, or deleted
-
-# Show commit info
-jj show --no-pager x # Show summary of commit x
-
-# Creating & Modifying Commits
-jj new # Create new change on top of current one
-jj new main # Create new change on top of main bookmark
-jj edit x # Move working copy to x (edit commit x)
-jj describe -m "msg" # Edit commit message of working copy
-jj describe -m "msg" -r x # Edit commit message of revision x
-jj commit # Finalize working copy as a new commit
-jj squash # Fold current change into its parent
-jj restore [paths] # Restore paths in working copy to parent commit
-jj split [paths] -m "msg" # Split commit: paths stay in older, rest go to newer
-jj abandon # Abandon working copy change
-jj abandon -r x # Abandon specific revision
-
-# Rebasing
-jj rebase --source @ --onto x # Rebase current commit and descendants onto x
-jj rebase --revisions x --insert-after y # Put x right after y
-
-# Bookmarks (like Git branches)
-jj bookmark create my-feature # Create new bookmark
-jj bookmark delete my-feature # Delete bookmark
-jj bookmark list # List all bookmarks
-# Note: Bookmarks don't auto-move on new commits. Update before pushing:
-jj bookmark move my-feature --to @ # Move bookmark to working copy
-
-# File Operations
-jj file list -r x # Show all files contained in commit x
-jj file list -r x [paths] # Show paths contained in commit x
-jj file untrack [paths] # Like `git rm --cached`
-jj file annotate # Like `git blame`
-
-# Git Interop
-jj git init [--no-colocate] # Initialize jj repo (optionally non-colocated)
-jj git clone <source> # Clone repository
-jj git fetch # Fetch from remote (NO direct equivalent to git pull)
-jj git push # Push to remote (auto force-push)
-jj git push --bookmark develop # Push specific bookmark only
-
-# Operation Log (powerful undo/redo)
-jj undo # Undo last operation
-jj redo # Redo most recently undone operation
-jj op log --limit n # Show recent n operations
-jj op restore id # Restore repo to state of operation id
-jj op diff --from x --to y # See what changed from operation x to y
-jj op diff --from x --patch --git # See git-style diff since operation x
+jj --no-pager log --no-graph -r @ -T 'empty ++ " " ++ description.first_line() ++ "\n"'
 ```
 
-### Reading logs
-
-You can use `jj log` to see the history tree. You’d better use `jj log --limit n` to prevent context overflow.
-A typical log looks like this:
-```
-@  mwqpzkuz user@example.com 2026-03-12 10:16:57 main e60cfa44
-│  fix: a bug
-│ ○  nynptron user@example.com 2026-03-14 15:45:45 develop 36b98762
-├─╯  feat: a new feature under development
-◆  rvmwuqwt user@example.com 2026-03-11 12:35:07 git_head() 425d78a6
-│  feat: an amazing feature
-```
-In which:
-- `mwqpzkuz` is the change ID (consistent), while `e60cfa44` is the commit ID (same as Git’s commit ID).
-- ◆ means immutable commit (usually it’s already pushed to the remote)
-- @ means the working copy
-- ○ means regular commit, you can modify it if you want.
-- Ignore `git_head()`, it’s deprecated.
-
-### Splitting Commit
-
-You can use `jj split [paths]` command to split one commit into two commits, each contains a portion of the changes. Changes in files specified via `[paths]` will kept in older commit, while the rest will be present in newer commit.
-Let’s assume that you want to split the current commit (x) into two commits: x and y (x is the parent of y).
-If current commit has two files changed: `foo` and `bar`, and if you want the x contains `foo` and y contains `bar`, you can run: `jj split "foo" -m "commit message for x"`. This results in:
-
-Before
-```
-@  x user@example.com (Files changed: `foo`, `bar`)
-|  (no description set)
-```
-After
-```
-@  y user@example.com (Files changed: `bar`)
-|  (no description set)
-○  x user@example.com (Files changed: `foo`)
-|  commit message for x
-```
-
-### Keeping timestamp when rebasing
-
-As mentioned in [#1387](https://github.com/jj-vcs/jj/discussions/1387), `jj` updates the **committer timestamp** (`committer.timestamp()`, which `jj log` displays by default) to the current time whenever a commit is rebased or rewritten. You can override the timestamp used by any mutating `jj` command via the `JJ_TIMESTAMP` environment variable (in strict RFC 3339 format, e.g., `2026-11-12T12:38:35+08:00`), and modify author metadata with `jj metaedit`:
+- **If `@` is empty**: Describe it in place with `jj describe -m "<type>(<scope>): <subject>"` (unless already described for this task). Do not stack `jj new` on top of an empty `@`.
+- **If `@` already has changes**: Start a new change with `jj new -m "<type>(<scope>): <subject>"` (or `jj new main -m "..."` when starting a fresh branch from `main`).
+- **Keep `@` as the non-empty tip**: Work directly in your described `@` rather than running `jj commit` (which creates a trailing empty `@`). If a trailing empty `@` exists, run `jj edit @-` or `jj abandon @` first.
+- **Split mixed work**: Split unrelated changes into separate logical commits with `jj split -m "<msg>" <path1> <path2>` (listed paths stay in the older commit; remaining changes move to the newer commit).
+- **Conventional Commits (`<= 72` chars)**:
+  - Format: `<type>(<optional-scope>): <description>`
+  - Allowed types: `feat`, `fix`, `update`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
+  - Keep subject lines at or under **72 characters** with a single or minimal scope, no trailing period, and no corporate buzzwords.
+- **Bookmarks and pushing**: Name bookmarks `<type>/<developerName>-<issueID>-<name>` (for example, `fix/jack-132-song-api` or `feat/alikia-crawler-invitation-deploy`). Bookmarks do not move automatically on new commits—update and push the feature bookmark explicitly:
 
 ```bash
-# Preserve or set a specific committer timestamp during rebase
-JJ_TIMESTAMP=2026-11-12T12:38:35+08:00 jj rebase -r x -o y
-
-# Set both committer and author timestamps on revision x
-JJ_TIMESTAMP=2026-11-12T12:38:35+08:00 jj metaedit --author-timestamp 2026-11-12T12:38:35+08:00 -r x
-
-# Update only the committer timestamp on revision x without changing other metadata
-JJ_TIMESTAMP=2026-11-12T12:38:35+08:00 jj metaedit --force-rewrite -r x
+jj bookmark create <bookmark> -r @          # first time
+jj bookmark move <bookmark> --to @          # after adding commits
+jj git push --bookmark <bookmark>
 ```
 
-**Important caveat for commit stacks**: Rewriting or rebasing an ancestor commit automatically rebases all of its descendants and applies the active `JJ_TIMESTAMP` to them as well. To preserve individual timestamps when rebasing a stack of commits (`x::y`):
+- **Pre-push mutable-commit hygiene**: Before finishing or pushing, verify there are zero empty or undescribed mutable commits:
 
-1. Inspect the original timestamps from oldest ancestor to newest descendant (`--reversed`). If you already ran the rebase, read them from the pre-rebase operation in `jj op log` using `--at-op=<op_id>`:
-   ```bash
-   jj log --reversed --no-graph -r 'x::y' \
-     -T 'change_id.shortest(8) ++ " " ++ committer.timestamp().format("%+") ++ "\n"'
-   ```
-2. Run the rebase (e.g., `jj rebase -s x -o main`).
-3. Replay the saved timestamps in topological order (from oldest ancestor `x` to newest descendant `y`), so that each child's timestamp is restored after its parent is rewritten:
-   ```bash
-   JJ_TIMESTAMP=<ts> jj metaedit --force-rewrite -r <change_id>
-   ```
+```bash
+jj --no-pager log -r 'mutable() & (empty() | description(exact:""))'
+```
 
-## Additional Notes (IMPORTANT)
+## 3. Shared Workspaces vs. Parallel Workspaces
 
-Although you can use `jj edit` to modify any commit, jj will prevent you from editing an immutable commit. Commits that have already been pushed to remote are usually immutable.
-`jj git push` will automatically use force push, so the only way to prevent remote history from being overwritten is to avoid modifying immutable commits.
-You can pass `--ignore-immutable` when jj hints you `Error: Commit x is immutable` to force-modify a commit, but you should only do this when the user explicitly tells you that you may do so. DO NOT pass `--ignore-immutable` without user’s approval. It’s as dangerous as Git force push.
+- **Shared workspace (coordinator boundary)**: Only the coordinator runs `jj` commands. Prepare `@` before dispatching writers; after writers exit, inspect lightweight metadata (`jj --no-pager status`, `jj --no-pager log -r 'main..@'`, `jj --no-pager diff --stat`), delegate any line-by-line `diff --git` review to a read-only subagent, split mixed changes, and verify commit hygiene.
+- **Parallel workspaces (`jj workspace add`)**: Use isolated workspaces when concurrent workers need overlapping file edits, isolated builds, or separate commits:
 
-If you occured rejection when executing `jj` commands because you're in a sandbox environment, and relavant directory is read-only, please consider requesting for corresponding permission if applicable.
+```bash
+jj workspace add <workspace_dir> --name <ws_name> -m "<type>(<scope>): <subject>"
+```
+
+  - New workspaces do **not** include gitignored `node_modules/`, `.env` / `.env.test` files, or `.turbo/` caches; bootstrap dependencies and test env templates inside the new workspace before running builds or tests.
+  - Inspect workspace commits from the primary repository (`jj --no-pager workspace list`, `jj --no-pager show --stat -r <ws_name>@`; delegate line-by-line diff review to a read-only subagent), then integrate via `jj rebase -s <ws_root> -o <target>` or `jj squash --from <ws_name>@ --into <target>` and re-verify via a subagent in the primary workspace.
+  - Clean up after integration:
+
+```bash
+jj workspace forget <ws_name>
+rm -rf <workspace_dir>
+jj --no-pager log -r 'mutable() & (empty() | description(exact:""))'
+```
+
+## 4. Preserving Timestamps and Recovering History
+
+- **Preserve timestamps when rebasing stacks**: `jj` updates committer timestamps on every rewrite, and rewriting an ancestor also rewrites its descendants. To preserve individual timestamps across `x::y`:
+  1. Record original timestamps from oldest ancestor to newest descendant (`--reversed`; or pass `--at-op=<op_id>` from `jj op log` if already rebased):
+
+```bash
+jj --no-pager log --reversed --no-graph -r 'x::y' \
+  -T 'change_id.shortest(8) ++ " " ++ committer.timestamp().format("%Y-%m-%dT%H:%M:%S%:z") ++ "\n"'
+```
+
+  2. Run the rebase (e.g., `jj rebase -s x -o main`).
+  3. Replay each saved RFC 3339 timestamp in topological order from oldest ancestor to newest descendant:
+
+```bash
+JJ_TIMESTAMP="<ts>" jj metaedit --force-rewrite -r <change_id>
+```
+
+- **Recovering prior state**: Inspect `jj --no-pager op log --limit 10` and `jj --no-pager op diff --from <op1> --to <op2>`. Use `--at-op=<op_id>` to read historical state safely, and run `jj op restore <op_id>` only when approved by the user.
+
+## 5. Quick Revsets and Filesets Reference
+
+- **Revsets**: `@` (working copy), `@-` (parent), `main..@` (commits on current stack since `main`), `x::y` (inclusive range from `x` to `y`), `mutable()`, `empty()`, `description(exact:"")`.
+- **Filesets**: Quote expressions containing `~`, `&`, `|`, or globs—e.g. `jj --no-pager diff --git '~*.lock'`, `file:path`, `glob:**/*.ts`, `root:apps/crawler`.
+- **Common read-only commands**: `jj --no-pager status`, `jj --no-pager log --limit 10`, `jj --no-pager diff --stat`, `jj --no-pager show --stat -r <rev>`, `jj --no-pager bookmark list`, `jj --no-pager git fetch`.

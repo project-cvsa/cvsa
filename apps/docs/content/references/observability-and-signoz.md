@@ -36,7 +36,7 @@ docType: reference
 
 ## SigNoz PromQL 指标与查询机制
 
-爬虫运行时一方面将指标按分钟快照写入 TimescaleDB（`crawler_minute_metrics`），另一方面将 OTel 指标通过 OTLP 推送至可观测性后端。当环境配置了 `SIGNOZ_API_URL`（可选配 `SIGNOZ_API_KEY`）时，[`CrawlerAdminStatsService`](https://github.com/project-cvsa/cvsa/blob/main/apps/crawler/src/crawler/stats/adminService.ts) 优先调用 [`SigNozMetricsClient.queryCrawlerSeries`](https://github.com/project-cvsa/cvsa/blob/main/apps/crawler/src/crawler/stats/signozClient.ts) 构建时间序列，并在 SigNoz 未配置或返回空数据时自动回退至数据库分钟表序列。
+爬虫运行时一方面将指标按分钟快照写入 TimescaleDB（`crawler_stats_minute`），另一方面将 OTel 指标通过 OTLP 推送至可观测性后端。当环境配置了 `SIGNOZ_API_URL`（可选配 `SIGNOZ_API_KEY`）时，[`CrawlerAdminStatsService`](https://github.com/project-cvsa/cvsa/blob/main/apps/crawler/src/crawler/stats/adminService.ts) 优先调用 [`SigNozMetricsClient.queryCrawlerSeries`](https://github.com/project-cvsa/cvsa/blob/main/apps/crawler/src/crawler/stats/signozClient.ts) 构建时间序列，并在 SigNoz 未配置或返回空数据时自动回退至数据库分钟表序列。
 
 - **HTTP 接口与鉴权**：请求 `${SIGNOZ_API_URL}/api/v1/query_range`，传入 `query`、`start`（秒）、`end`（秒）与 `step`（`${stepSec}s`），超时默认 `5000 ms`；若提供 `SIGNOZ_API_KEY` 则附带请求头 `SIGNOZ-API-KEY`。
 - **步长选择（`pickSigNozStep`）**：按查询窗口时长分段映射步长：`<= 5m` 取 `5s`，`<= 15m` 取 `15s`，`<= 30m` 取 `30s`，`<= 60m` 取 `60s`，`<= 6h` 取 `120s`，`<= 24h` 取 `300s`，更长窗口取 `1800s`。

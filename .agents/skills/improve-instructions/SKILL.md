@@ -1,48 +1,55 @@
 ---
 name: improve-instructions
-description: Guide for reflecting on past agent behavior, user corrections, and conversation logs to refine `AGENTS.md`, skills, or documentation instructions. Activate when the user asks to learn from mistakes, review past sessions, update agent guidance from feedback, or turn recurring corrections into durable instructions.
+description: Distill an immediate single-session correction, misunderstanding, or trap into a minimal durable fix in AGENTS.md, subproject AGENTS.md, .agents/skills/, or routed to code, docs, or GitHub Issues. Use right after a user correction or costly mistake in the current session. Skip for periodic cross-session friction retrospectives (use friction-review), direct product docs edits (use docs-authoring), or routine feature work.
 ---
 
-# Improving Agent Instructions from Experience
+# Immediate Instruction Distillation
 
-Use user corrections, observed friction, and conversation logs to tighten repository instructions without turning single incidents into ad-hoc patches.
+Use this skill in the current session right after a user correction, misunderstanding, repeated retry, or costly safety/data trap. Turn the concrete root cause into a minimal, durable fix in the single owning layer without bloating instructions. For periodic cross-session friction retrospectives across teammates and coding agents, use [friction-review](../friction-review/SKILL.md).
 
-## 1. Gather Concrete Evidence
+Never commit friction journals, retrospective diaries, or task-state markdown files to the repository. Record durable rationale in `jj` commit messages and unresolved tooling or code fixes in GitHub Issues (`gh`).
 
-1. Review explicit user corrections, complaints, and recurring friction points in the current session.
-2. When reviewing prior sessions from conversation logs or transcript files, scan user inputs, tool errors, repeated retries, long exploration sequences, and agent responses to reconstruct where execution drifted, failed, or wasted effort.
-3. List the concrete mistakes, misunderstandings, missing preconditions, and context bottlenecks observed in those runs.
+## 1. Re-Deliver Immediately When a Reply Was Flawed
 
-## 2. Diagnose the Instruction Gap
+If the correction flagged a flawed reply or deliverable in the current session, infer the real intent, apply any needed rule fix, and immediately re-deliver the corrected output instead of sending an empty acknowledgement.
 
-Classify why each recurring problem happened:
+## 2. Verify Active Layers and Trigger
 
-- **Missing context or unclear navigation**: Unclear documentation structure, missing architecture overviews, or poor discoverability forced excessive exploration to find entry points or contracts.
-- **Missing rule or rationale**: The repository omitted an important constraint or the reason behind it, leaving agents to guess or apply guidance mechanically.
-- **Wrong placement or duplication**: A repository-wide constraint sat inside an optional skill, a specialist workflow bloated root `AGENTS.md`, or the same rule was duplicated across multiple files and drifted out of sync.
-- **Poor skill activation**: A skill's frontmatter `description` missed normal triggers in its domain or activated on unrelated work.
-- **Stale or contradictory instructions**: File paths, commands, API endpoints, or conventions drifted from current code or `reviewed: true` documentation, or separate files gave conflicting guidance.
-- **Tooling or environment ambiguity**: Environment setup, command invocation, database provisioning (`test:setup`), or build ordering was implicit, causing repeated trial-and-error failures.
-- **Unaddressed model habit**: Coding agents repeatedly exhibited a predictable failure mode that human-oriented docs did not explicitly guard against.
+Inspect the current conversation and active instruction layers (root `AGENTS.md`, subproject `AGENTS.md`, `.agents/skills/`, or user-global rules) to determine whether a rule was missing, buried, contradicted, or ignored. Before adding any instruction line, confirm one of four real triggers:
 
-## 3. Place Each Fix in the Right Layer
+- Repeated mistake (happened at least twice)
+- Standing user preference
+- Costly safety, security, or data trap
+- Code, CLI, or workflow drift
 
-Update one owning layer per instruction instead of duplicating rules across files:
+Skip instruction edits for isolated one-off slips.
 
-- **Repository-wide hard constraints and doc pointers**: Root `AGENTS.md`.
-- **Package-local boundaries, invariants, and check commands**: The subproject's own `AGENTS.md`.
-- **Task-scoped agent procedures and model-failure guardrails**: `.agents/skills/<name>/SKILL.md`.
-- **Contributor-shared policies, standards, and system explanations**: Owning pages under `apps/docs/content/`.
+## 3. Route to One Owner and Prune
 
-## 4. Generalize in Plain Language
+Route every fix to the highest-leverage single owner in this strict priority order:
 
-- Follow [How We Docs](../../../apps/docs/content/engineering/how-we-docs/index.md) and `.agents/skills/docs-authoring/SKILL.md` whenever editing documentation or written instructions.
-- Derive the general principle behind the specific incident rather than adding special-case exceptions around one file or example.
-- State both the rule and the reason briefly in plain, literal technical wording so agents apply it consistently across new cases.
-- Omit redundant rules that restate instructions already linked from the target file.
+| Priority | Single owner | When to route here |
+| :--- | :--- | :--- |
+| 1 | Code, Zod/TS types, Biome rules, tests, scripts (or GitHub Issue via `gh`) | The mistake can be prevented deterministically; file a `gh` Issue if the code or tooling fix is outside the current task |
+| 2 | `apps/docs/content/` | Human-facing specs, architecture/product decisions, references, or contributor guides drifted (no agent-only rules) |
+| 3 | `.agents/skills/<name>/SKILL.md` | Multi-step task workflows, communication style, CLI/API procedures, or model-failure traps |
+| 4 | Subproject `AGENTS.md`, then root `AGENTS.md` | Workspace-local rules go in that subproject's `AGENTS.md`; root `AGENTS.md` holds only repo-wide hard contracts, security, `jj`, and pointers |
+| 5 | User-global rules | Cross-project personal tone or preferences only (always ask before editing) |
 
-## 5. Confirm Policy Changes and Verify
+**Prune instead of stacking**: Look for stale, duplicate, code-enforced, or over-correcting rules to tighten or delete before adding new lines. Never stack overlapping `Do not` lines or copy CLI/doc tables into instructions.
 
-1. Ask maintainers before altering settled architecture principles, project direction, or repository-wide policies.
-2. Whenever editing any existing page in `apps/docs/content/` marked `reviewed: true`, delete `reviewed: true` from its frontmatter so a maintainer reviews the diff.
-3. Verify that all links and paths referenced across `AGENTS.md` and `.agents/skills/` exist on disk, run `env -u BIOME_CONFIG_PATH bunx --bun biome check --write` on touched instruction files, and run `bun run --cwd apps/docs types:check && bun run --cwd apps/docs build && bun run ci` if any file under `apps/docs/` changed.
+## 4. Write Clear, Tool-Agnostic Instructions
+
+- **State when, what, and why**: Tell the agent when a rule applies, what action to take, and why it matters.
+- **Keep language plain**: Use direct English engineering prose without buzzwords or invented labels.
+- **Pair prohibitions with examples**: When forbidding a recurring mistake, add a short same-scenario `Avoid` / `Prefer` pair showing what good looks like.
+- **Keep skill descriptions sharp**: State what the skill does, when to load it, and `Skip for...` when sibling skills overlap.
+- **Stay tool-agnostic**: Never hardcode client-specific config paths or model names in repository instructions.
+
+## 5. Verify and Report
+
+- Ask before modifying user-global rules or deleting major shared policies unless the user already asked for it.
+- Whenever editing any existing page under `apps/docs/content/` marked `reviewed: true`, delete `reviewed: true` from its frontmatter so a maintainer reviews the diff.
+- Check sibling `AGENTS.md` and `.agents/skills/` files for contradictions or duplicates, validate YAML frontmatter, and verify all relative links and referenced file paths resolve on disk. (Biome does not lint or format Markdown files.)
+- If any file under `apps/docs/` changed, run `bun run --cwd apps/docs types:check && bun run --cwd apps/docs build && env -u BIOME_CONFIG_PATH bun run ci`.
+- Report exact files changed, rules added or pruned, duplicate rules removed, and any GitHub Issues filed.

@@ -1,14 +1,14 @@
 # Documentation Rules (`apps/docs`)
 
-Owns the Fumadocs + Next.js documentation site (`content/`, `app/`, `source.config.ts`, `lib/`), covering the user manual (`content/(manual)/`), engineering docs (`content/engineering/`), plans (`content/plans/`), architecture decisions (`content/decisions/`), external references (`content/references/`), and early ideas (`content/ideas/`).
+Owns the Fumadocs + Next.js documentation site (`content/`, `app/`, `source.config.ts`, `lib/`) covering the manual, engineering docs, plans, ADRs, product decisions, references, glossary, and ideas.
 
-Read [How We Docs](content/engineering/how-we-docs/index.md) and `.agents/skills/docs-authoring/SKILL.md` before adding or reorganizing pages.
+Load `docs-authoring` and read [How We Docs](content/engineering/how-we-docs/index.md), [Context for Agents](content/engineering/how-we-docs/context-for-agents.md), and [Style](content/engineering/how-we-docs/style.md) before creating or editing pages.
 
 ## Boundaries & Invariants
 
-- **Open-source engineering focus**: Write for external contributors and coding agents alike. Keep prose focused on architecture, plans, decisions, external references, and engineering workflows without corporate or internal-chat framing.
-- **Frontmatter**: Keep frontmatter compatible with `source.config.ts` (`title`, optional `description`, `docType`, `status`). Include `Recorded YYYY-MM-DD` on time-sensitive plans, decisions, and references. Never add `reviewed: true`, and remove `reviewed: true` whenever editing a marked page.
-- **Navigation & Fumadocs links**: Update the owning folder's `meta.json` whenever adding pages or sections. Use `./file.md` (including `.md`/`.mdx` extension) for same-folder relative links, root-relative `/zh/...` or `/en/...` for cross-section doc links, and GitHub `blob/main/...` URLs for source files outside `apps/docs/content/`.
+- **Audience & decision boundary**: Write for external contributors and coding agents without corporate or internal-chat framing. Confirm before altering settled conclusions in `decisions/`, `products/decisions/`, `specs/`, or `plans/`.
+- **Frontmatter & review marker**: Keep frontmatter compatible with `source.config.ts` (`title`, optional `description`, `docType`, `status`) and include `Recorded YYYY-MM-DD` on dated records. Never add `reviewed: true`, and always remove `reviewed: true` whenever editing a marked page.
+- **Navigation & Fumadocs links**: Update the owning folder's `meta.json` when adding pages or sections. Use `./file.md` for same-folder links, `/zh/...` or `/en/...` for cross-section links, and GitHub `blob/main/...` URLs for repo files outside `apps/docs/content/`.
 
 ## Verification
 

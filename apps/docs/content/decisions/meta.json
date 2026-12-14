@@ -9,6 +9,16 @@
 		"0003-auth-casl-and-invitation-onboarding",
 		"0004-compile-time-i18n-with-fanee",
 		"0005-dual-layer-annotation-curation",
-		"0006-runtime-discovery-feature-flags"
+		"0006-runtime-discovery-feature-flags",
+		"0007-stateless-network-scheduler-and-redis-rate-limiting",
+		"0008-dual-redis-isolation-and-bullmq-invariants",
+		"0009-drizzle-orm-bun-sql-and-service-bundling",
+		"0010-timescaledb-30-day-chunks-and-latest-snapshot-table",
+		"0011-monorepo-boundaries-and-type-only-service-contracts",
+		"0012-incremental-deploy-and-minimal-compose-defaults",
+		"0013-otel-signoz-promql-observability",
+		"0014-discovery-metadata-hygiene-and-search-rover-ledger",
+		"0015-tracking-urgency-and-fixed-window-eta",
+		"0016-design-system-tokens-and-generic-fanee-boundary"
 	]
 }

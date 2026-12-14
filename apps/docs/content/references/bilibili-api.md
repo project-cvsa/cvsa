@@ -42,7 +42,7 @@ Bilibili 对业务失败与部分风控拦截同样返回 HTTP 200 并在 JSON �
    - HTTP 4xx/5xx 之外的业务错误码（以及未收录的未知非零码）统一归类为 `APPLICATION_ERROR`。`APPLICATION_ERROR` 既不在同一次调用内换适配器重试，也不扣减适配器健康度，防止单个失效稿件拖垮健康出口或引发重试风暴。
 2. **业务语义层（[`errors.ts`](https://github.com/project-cvsa/cvsa/blob/main/apps/crawler/src/crawler/bilibili/errors.ts) 与 [`evaluator.ts`](https://github.com/project-cvsa/cvsa/blob/main/apps/crawler/src/crawler/discovery/evaluator.ts)）**：
    - `-404`（视频不存在）与 `62004`（稿件审核中）归类为 `deleted`；`-403`（访问权限不足）、`62002`（稿件不可见）、`62012`（仅 UP 主自己可见）归类为 `private`。两者均为终态失效（`isTerminalVideoFailure`）。
-   - 候选发现或批量统计中遇到终态失效时，更新 `video_metadata.video_status`（触发 `status_changed` 历史记录）并将 `video_tracking` 迁移至 `archive` 状态按归档周期低频复查，停止高频重试；而限流错误通过 `RetryLaterError` 原样向上抛出以触发退避。
+   - 候选发现或批量统计中遇到终态失效时，更新 `bilibili_video_metadata.video_status`（触发 `status_changed` 历史记录）并将 `video_tracking` 迁移至 `archive` 状态按归档周期低频复查，停止高频重试；而限流错误通过 `RetryLaterError` 原样向上抛出以触发退避。
 
 ## 搜索摘要与详情接口的数据差距
 

@@ -1,4 +1,11 @@
 {
 	"title": "工程实践",
-	"pages": ["index", "testing", "ui-collaboration", "style-guide", "workflow"]
+	"pages": [
+		"index",
+		"agent-collaboration",
+		"testing",
+		"ui-collaboration",
+		"style-guide",
+		"workflow"
+	]
 }

@@ -1,0 +1,6 @@
+{
+	"title": "术语表",
+	"description": "CVSA 编目领域、认证国际化与爬虫追踪系统的规范中英文术语定义",
+	"root": true,
+	"pages": ["index", "archive-and-catalog", "crawler-and-tracking"]
+}

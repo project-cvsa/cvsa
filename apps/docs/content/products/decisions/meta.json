@@ -1,0 +1,9 @@
+{
+	"title": "产品决策目录",
+	"pages": [
+		"index",
+		"0001-manual-snapshot-and-remove-tracking-semantics",
+		"0002-crawler-panel-ux-metrics-and-url-state",
+		"0003-archive-boundary-and-onboarding-model"
+	]
+}
