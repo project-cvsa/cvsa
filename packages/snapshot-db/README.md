@@ -19,12 +19,14 @@ SQL migrations live in `drizzle/` and are applied in order by
 idempotent so a database that was created by an earlier toolchain adopts the
 Drizzle history instead of being recreated.
 
-The TimescaleDB pieces — the extension, `create_hypertable`, the compression
-policy, and the retention removal — cannot be expressed in the Drizzle schema
-document. They live in `drizzle/0001_timescale.sql` and in
-`scripts/ensure-timescale.ts`. The script is idempotent and also runs after
-`db:update` and `test:setup`, because `drizzle-kit push` creates
-`video_snapshot` as a plain table.
+The TimescaleDB and trigger pieces — the extension, `create_hypertable`, the
+30-day chunk interval, the compression policy, the retention removal, and the
+`latest_video_snapshot` trigger — cannot be expressed in the Drizzle schema
+document. They live in `drizzle/20261030151143_timescale/migration.sql`,
+`drizzle/20261106000000_latest_snapshot_and_indexes/migration.sql`, and
+`scripts/ensure-timescale.ts`. The script is idempotent and runs after
+`migrate:deploy`, `db:update`, and `test:setup`, because `drizzle-kit push`
+creates `video_snapshot` as a plain table without the trigger.
 
 ## Development and test databases
 

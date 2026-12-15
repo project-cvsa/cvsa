@@ -1,0 +1,6 @@
+{
+	"title": "产品决策",
+	"description": "CVSA 的产品边界、控制台交互语义、指标口径与社区准入决策",
+	"root": true,
+	"pages": ["index", "decisions"]
+}
