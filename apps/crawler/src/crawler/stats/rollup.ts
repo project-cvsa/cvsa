@@ -583,8 +583,10 @@ export class CrawlerStatsRepository {
 					.orderBy(asc(crawlerStatsMinute.bucketTime));
 			}
 
-			// Fetch only the latest state per item for overview + one latest gauge row per series bucket
-			// instead of loading up to 120,960 30-second state rows on 24h/7d windows.
+			// Fetch only the latest state per item for overview (including the current
+			// in-progress minute) + one latest gauge row per series bucket instead of
+			// loading up to 120,960 30-second state rows on 24h/7d windows.
+			const latestStateUpper = toInstant(new Date(toMs + MINUTE_MS));
 			const latestStateRaw = await tx.execute<{
 				sampled_at: string | Date;
 				scope: string;
@@ -596,7 +598,7 @@ export class CrawlerStatsRepository {
 					sampled_at, scope, item, status, data
 				FROM crawler_stats_state
 				WHERE sampled_at >= ${from.toString()}::timestamptz
-				  AND sampled_at < ${to.toString()}::timestamptz
+				  AND sampled_at < ${latestStateUpper.toString()}::timestamptz
 				ORDER BY item, sampled_at DESC
 			`);
 			const seriesStateRaw = await tx.execute<{

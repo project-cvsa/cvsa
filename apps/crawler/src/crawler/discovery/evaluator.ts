@@ -1,3 +1,4 @@
+import { isTaskAbortedError } from "../shared/boundedOperation";
 import { RetryLaterError } from "../shared/retryLater";
 import { appLogger } from "@cvsa/logger";
 import { traceTask } from "@cvsa/observability";
@@ -24,6 +25,41 @@ import type {
 } from "./types";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
+
+/**
+ * Batch-resolves candidate AIDs that should be skipped before enqueuing or
+ * evaluating: already tracked, already rejected by the filter, rejected by a
+ * curator, or human-labeled negative (`humanLabel === 0`).
+ */
+export async function getExcludedCandidateAids(
+	aids: readonly bigint[],
+	trackingRepo: Pick<ITrackingRepository, "getTrackings">,
+	discoveryRepo: Pick<
+		IDiscoveryRepository,
+		"getMetadataSummaries" | "getCurations" | "getSamples"
+	>
+): Promise<Set<bigint>> {
+	if (aids.length === 0) return new Set();
+	const uniqueAids = [...new Set(aids)];
+	const [trackings, summaries, curations, samples] = await Promise.all([
+		trackingRepo.getTrackings(uniqueAids),
+		discoveryRepo.getMetadataSummaries(uniqueAids),
+		discoveryRepo.getCurations(uniqueAids),
+		discoveryRepo.getSamples(uniqueAids),
+	]);
+	const excluded = new Set<bigint>();
+	for (const row of trackings) excluded.add(row.aid);
+	for (const row of summaries) {
+		if (row.filterDecision === "rejected") excluded.add(row.aid);
+	}
+	for (const [aid, curation] of curations) {
+		if (curation.status === "rejected") excluded.add(aid);
+	}
+	for (const sample of samples) {
+		if (sample.humanLabel === 0) excluded.add(sample.aid);
+	}
+	return excluded;
+}
 
 export interface CandidateEvaluationInput {
 	aid: bigint;
@@ -290,7 +326,7 @@ export class DiscoveryCandidateEvaluator {
 	 * in `archive` so the dispatcher stops chasing them.
 	 */
 	private async handleFetchFailure(aid: bigint, error: unknown): Promise<CandidateEvaluation> {
-		if (error instanceof RetryLaterError) throw error;
+		if (error instanceof RetryLaterError || isTaskAbortedError(error)) throw error;
 		const classification = classifyBilibiliError(error);
 		const errorMessage = error instanceof Error ? error.message : String(error);
 

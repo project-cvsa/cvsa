@@ -66,6 +66,7 @@ export interface IDiscoveryRepository {
 	listSamples(options?: ListDiscoverySamplesOptions): Promise<DiscoverySample[]>;
 	countSamples(options?: ListDiscoverySamplesOptions): Promise<number>;
 	getSample(aid: bigint): Promise<DiscoverySample | null>;
+	getSamples(aids: bigint[]): Promise<DiscoverySample[]>;
 	labelSample(aid: bigint, humanLabel: number): Promise<DiscoverySample | null>;
 	addAnnotation(input: {
 		aid: bigint;

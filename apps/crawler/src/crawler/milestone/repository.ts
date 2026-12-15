@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, lte, sql } from "drizzle-orm";
 import {
 	latestVideoSnapshot,
 	videoMilestone,
@@ -17,6 +17,7 @@ export interface MilestoneSample {
 }
 export interface IMilestoneRepository {
 	list(aid: bigint): Promise<VideoMilestone[]>;
+	listMany?(aids: bigint[]): Promise<VideoMilestone[]>;
 	insert(rows: VideoMilestoneInsert[]): Promise<number>;
 	prepareRecovery(id: string, minimumViews: number, through: string): Promise<void>;
 	nextCandidate(id: string, afterAid: bigint): Promise<bigint | null>;
@@ -38,6 +39,18 @@ export class MilestoneRepository implements IMilestoneRepository {
 			.from(videoMilestone)
 			.where(eq(videoMilestone.aid, aid))
 			.orderBy(asc(videoMilestone.threshold), asc(videoMilestone.at));
+	}
+	listMany(aids: bigint[]): Promise<VideoMilestone[]> {
+		if (aids.length === 0) return Promise.resolve([]);
+		return activeDatabase(this.db)
+			.select()
+			.from(videoMilestone)
+			.where(inArray(videoMilestone.aid, aids))
+			.orderBy(
+				asc(videoMilestone.aid),
+				asc(videoMilestone.threshold),
+				asc(videoMilestone.at)
+			);
 	}
 	async insert(rows: VideoMilestoneInsert[]): Promise<number> {
 		if (rows.length === 0) return 0;

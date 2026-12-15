@@ -13,24 +13,67 @@ export function createCrawlerRuntime(deps: CrawlerRuntimeDependencies): CrawlerR
 	const shutdown = async (): Promise<void> => {
 		if (shutdownComplete) return;
 		shutdownComplete = true;
+		let firstError: unknown;
+		const runStep = async (
+			name: string,
+			step: (() => Promise<unknown> | unknown) | undefined
+		): Promise<void> => {
+			if (!step) return;
+			try {
+				await step();
+			} catch (error) {
+				firstError ??= error;
+				appLogger.warn("Crawler runtime shutdown step failed", {
+					component: "crawler-runtime",
+					step: name,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+		};
 		try {
 			await traceTask("crawler.runtime.shutdown", async () => {
 				deps.dispatcher?.stop();
+				deps.metadataRefresh?.stop();
 				deps.statsCollector?.stopPeriodicFlush();
-				if (deps.discoveryWorker) await deps.discoveryWorker.close();
-				if (deps.worker) await deps.worker.close();
-				if (deps.networkRuntime?.close) await deps.networkRuntime.close();
-				else deps.networkRuntime?.stopPolling();
-				// Closing the MQ drains work whose deadline already rejected, so the
-				// final statistics write includes everything those jobs recorded.
-				await deps.mq.close();
-				try {
-					if (deps.statsCollector?.close) await deps.statsCollector.close();
-					else await deps.statsCollector?.flush?.();
-				} finally {
-					await deps.snapshotDb.disconnect();
-					deps.metrics?.runtimeShutdowns.add(1);
-				}
+				await runStep(
+					"discoveryWorker.close",
+					deps.discoveryWorker ? () => deps.discoveryWorker?.close() : undefined
+				);
+				await runStep("worker.close", deps.worker ? () => deps.worker?.close() : undefined);
+				// Stop any remaining BullMQ workers (e.g. milestone maintenance) and
+				// drain tasks whose deadline already rejected before flushing stats.
+				await runStep(
+					"mq.closeWorkers",
+					deps.mq.closeWorkers ? () => deps.mq.closeWorkers?.() : undefined
+				);
+				await runStep(
+					"metadataRefresh.close",
+					deps.metadataRefresh?.close ? () => deps.metadataRefresh?.close?.() : undefined
+				);
+				await runStep(
+					"bilibiliClient.stop",
+					deps.bilibiliClient ? () => deps.bilibiliClient?.stop() : undefined
+				);
+				await runStep(
+					"networkRuntime.close",
+					deps.networkRuntime?.close
+						? () => deps.networkRuntime?.close?.()
+						: deps.networkRuntime
+							? () => deps.networkRuntime?.stopPolling()
+							: undefined
+				);
+				await runStep(
+					"statsCollector.close",
+					deps.statsCollector?.close
+						? () => deps.statsCollector?.close?.()
+						: deps.statsCollector?.flush
+							? () => deps.statsCollector?.flush?.()
+							: undefined
+				);
+				await runStep("mq.close", () => deps.mq.close());
+				await runStep("snapshotDb.disconnect", () => deps.snapshotDb.disconnect());
+				deps.metrics?.runtimeShutdowns.add(1);
+				if (firstError !== undefined) throw firstError;
 			});
 		} finally {
 			await deps.observability.shutdown();
@@ -53,10 +96,18 @@ export function createCrawlerRuntime(deps: CrawlerRuntimeDependencies): CrawlerR
 					await deps.discoveryFilter?.initialize();
 					await deps.networkRuntime?.load();
 					deps.networkRuntime?.startPolling();
+					await deps.bilibiliClient?.start();
 					deps.statsCollector?.startPeriodicFlush();
 					deps.dispatcher?.start();
 					if (deps.discoveryScheduler) {
 						await deps.discoveryScheduler.startScheduledSweeps();
+					}
+					deps.metadataRefresh?.start();
+					if (deps.mq.startWorkers) {
+						await deps.mq.startWorkers();
+					} else {
+						await deps.discoveryWorker?.start?.();
+						await deps.worker?.start?.();
 					}
 				});
 				started = true;

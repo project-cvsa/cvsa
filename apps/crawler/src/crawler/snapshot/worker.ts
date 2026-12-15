@@ -1,3 +1,4 @@
+import { isTaskAbortedError } from "../shared/boundedOperation";
 import { RetryLaterError } from "../shared/retryLater";
 import { appLogger } from "@cvsa/logger";
 import { AppError } from "@cvsa/contracts";
@@ -133,6 +134,14 @@ export function createSnapshotBatchWorker(
 			} catch (error) {
 				if (error instanceof RetryLaterError && scheduledRetry) {
 					stats.recordJobOutcome("tracking", "deferred", performance.now() - startedAt);
+					throw error;
+				}
+				if (isTaskAbortedError(error)) {
+					stats.recordJobOutcome(
+						"tracking",
+						outcomeOfError(error),
+						performance.now() - startedAt
+					);
 					throw error;
 				}
 				const kind = snapshotFailureKind(error);

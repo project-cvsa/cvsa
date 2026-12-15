@@ -90,33 +90,85 @@ export class MilestoneService {
 		extra?: number | null,
 		timing?: { scheduledAt?: string; requestStartedAt: string }
 	): Promise<number> {
-		const thresholds = milestoneThresholds(sample.views, extra);
-		if (thresholds.length === 0) return 0;
-		const known = await this.repository.list(aid);
-		const rows: VideoMilestoneInsert[] = [];
-		for (const threshold of thresholds) {
-			if (
-				known.some(
-					(row) =>
-						row.threshold === threshold &&
-						row.source === source &&
-						row.at.epochMilliseconds <= Date.parse(sample.at)
-				)
-			)
-				continue;
-			const below = previous && previous.views < threshold ? previous : undefined;
-			rows.push({
-				aid,
-				threshold,
-				source,
-				timeKind: "observed",
-				at: toInstant(new Date(sample.at)),
-				views: sample.views,
-				previousAt: below ? toInstant(new Date(below.at)) : null,
-				previousViews: below?.views ?? null,
-				scheduledAt: timing?.scheduledAt ? toInstant(new Date(timing.scheduledAt)) : null,
-				requestStartedAt: timing ? toInstant(new Date(timing.requestStartedAt)) : null,
+		return this.observeBatch([{ aid, sample, previous, source, extra, timing }]);
+	}
+	async observeBatch(
+		items: ReadonlyArray<{
+			aid: bigint;
+			sample: MilestoneSample;
+			previous: MilestoneSample | undefined;
+			source: "live" | "history";
+			extra?: number | null;
+			timing?: { scheduledAt?: string; requestStartedAt: string };
+		}>
+	): Promise<number> {
+		const candidates = items
+			.map((item) => ({
+				item,
+				thresholds: milestoneThresholds(item.sample.views, item.extra),
+			}))
+			.filter((entry) => entry.thresholds.length > 0);
+		if (candidates.length === 0) return 0;
+
+		const uniqueAids = [...new Set(candidates.map((entry) => entry.item.aid))];
+		const existingRows = this.repository.listMany
+			? await this.repository.listMany(uniqueAids)
+			: (await Promise.all(uniqueAids.map((aid) => this.repository.list(aid)))).flat();
+		const knownByAid = new Map<
+			bigint,
+			Array<{ threshold: number; source: string; atMs: number }>
+		>();
+		for (const row of existingRows) {
+			let list = knownByAid.get(row.aid);
+			if (!list) {
+				list = [];
+				knownByAid.set(row.aid, list);
+			}
+			list.push({
+				threshold: row.threshold,
+				source: row.source,
+				atMs: row.at.epochMilliseconds,
 			});
+		}
+
+		const rows: VideoMilestoneInsert[] = [];
+		for (const { item, thresholds } of candidates) {
+			let known = knownByAid.get(item.aid);
+			if (!known) {
+				known = [];
+				knownByAid.set(item.aid, known);
+			}
+			const sampleAtMs = Date.parse(item.sample.at);
+			for (const threshold of thresholds) {
+				if (
+					known.some(
+						(row) =>
+							row.threshold === threshold &&
+							row.source === item.source &&
+							row.atMs <= sampleAtMs
+					)
+				)
+					continue;
+				const below =
+					item.previous && item.previous.views < threshold ? item.previous : undefined;
+				rows.push({
+					aid: item.aid,
+					threshold,
+					source: item.source,
+					timeKind: "observed",
+					at: toInstant(new Date(item.sample.at)),
+					views: item.sample.views,
+					previousAt: below ? toInstant(new Date(below.at)) : null,
+					previousViews: below?.views ?? null,
+					scheduledAt: item.timing?.scheduledAt
+						? toInstant(new Date(item.timing.scheduledAt))
+						: null,
+					requestStartedAt: item.timing
+						? toInstant(new Date(item.timing.requestStartedAt))
+						: null,
+				});
+				known.push({ threshold, source: item.source, atMs: sampleAtMs });
+			}
 		}
 		return this.repository.insert(rows);
 	}

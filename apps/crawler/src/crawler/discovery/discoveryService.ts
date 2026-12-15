@@ -4,7 +4,7 @@ import type { BilibiliClient, BilibiliRelatedVideo } from "../bilibili";
 import { createNoopStatsRecorder, type StatsRecorder } from "../stats/types";
 import type { ITrackingRepository } from "../tracking/repository.interface";
 import type { VideoClassifierClient } from "./classifier";
-import { DiscoveryCandidateEvaluator } from "./evaluator";
+import { DiscoveryCandidateEvaluator, getExcludedCandidateAids } from "./evaluator";
 import { DiscoveryFilterService } from "./filter";
 import { RELATED_DISCOVERY_ENABLED } from "./flags";
 import { RelationExtractor } from "./relationExtractor";
@@ -194,22 +194,26 @@ export class DiscoveryService {
 		candidates: readonly DiscoveredCandidate[],
 		source: "search" | "related"
 	): Promise<number> {
-		const candidateAids = candidates.map((c) => c.aid);
-		const existing = await this.trackingRepo.getTrackings(candidateAids);
-		const trackedSet = new Set(existing.map((t) => t.aid));
+		const excluded = await getExcludedCandidateAids(
+			candidates.map((c) => c.aid),
+			this.trackingRepo,
+			this.discoveryRepo
+		);
 
-		const pending = candidates
-			.filter((candidate) => !trackedSet.has(candidate.aid))
-			.slice(0, MAX_MANUAL_EVALUATIONS);
+		const uniquePending: DiscoveredCandidate[] = [];
+		for (const candidate of candidates) {
+			if (excluded.has(candidate.aid)) continue;
+			excluded.add(candidate.aid);
+			uniquePending.push(candidate);
+		}
+
+		const pending = uniquePending.slice(0, MAX_MANUAL_EVALUATIONS);
 		if (pending.length === 0) return 0;
 
-		const untrackedCount = new Set(
-			candidates.filter((candidate) => !trackedSet.has(candidate.aid)).map((c) => c.aid)
-		).size;
-		if (pending.length < untrackedCount) {
+		if (pending.length < uniquePending.length) {
 			appLogger.warn("Manual discovery evaluation truncated", {
 				component: "discovery-service",
-				requested: untrackedCount,
+				requested: uniquePending.length,
 				evaluated: pending.length,
 				limit: MAX_MANUAL_EVALUATIONS,
 			});

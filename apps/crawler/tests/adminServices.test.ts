@@ -690,4 +690,110 @@ describe("crawler admin services", () => {
 		expect(await tracking.getJobDetail("2")).toBeNull();
 		expect((await tracking.getJobCounts()).waiting).toBe(1);
 	});
+
+	test("overview prefers fresh pre-sampled crawler_stats_state rows and falls back only when stale", async () => {
+		let now = Date.UTC(2026, 0, 1, 1, 0, 0);
+		const store = new InMemoryStatsStore();
+		const collector = new CrawlerStatsCollector({ now: () => now, store });
+		await store.saveStates([
+			{
+				sampledAt: toInstant(new Date(now - 15_000)),
+				scope: "global",
+				item: "tracking",
+				status: "success",
+				data: {
+					total: 42,
+					byState: { regular: 42 },
+					byPriority: { "2": 42 },
+					neverCaptured: 0,
+					freshness: { count: 42, meanSec: 10, quantilesSec: { "0.5": 10 }, maxSec: 20 },
+					freshnessByState: {},
+					freshnessByPriority: {},
+					dueNow: 3,
+					metadataDue: 1,
+					maxOverdueLagSec: 5,
+				},
+			},
+			{
+				sampledAt: toInstant(new Date(now - 15_000)),
+				scope: "global",
+				item: "queues",
+				status: "success",
+				data: {
+					tracking: {
+						waiting: 7,
+						prioritized: 0,
+						active: 1,
+						delayed: 0,
+						failed: 0,
+						completed: 0,
+						oldestWaitSec: 0,
+						activeAgeSec: 0,
+					},
+				},
+			},
+		]);
+
+		let liveTrackingCalls = 0;
+		let liveQueueCalls = 0;
+		const service = new CrawlerAdminStatsService(
+			{ tracking: queueWith([]), discovery: queueWith([]) },
+			collector,
+			{
+				async trackingState() {
+					liveTrackingCalls++;
+					return {
+						total: 99,
+						byState: { regular: 99 },
+						byPriority: { "2": 99 },
+						neverCaptured: 0,
+						freshness: { count: 99, meanSec: 1, quantilesSec: {}, maxSec: 2 },
+						freshnessByState: {},
+						freshnessByPriority: {},
+						dueNow: 0,
+						metadataDue: 0,
+						maxOverdueLagSec: 0,
+					};
+				},
+				async queueCounts() {
+					liveQueueCalls++;
+					return {
+						tracking: {
+							waiting: 0,
+							prioritized: 0,
+							active: 0,
+							delayed: 0,
+							failed: 0,
+							completed: 0,
+							oldestWaitSec: 0,
+							activeAgeSec: 0,
+						},
+						discovery: {
+							waiting: 0,
+							prioritized: 0,
+							active: 0,
+							delayed: 0,
+							failed: 0,
+							completed: 0,
+							oldestWaitSec: 0,
+							activeAgeSec: 0,
+						},
+					};
+				},
+			}
+		);
+
+		const fresh = await service.overview({ window: "5m" });
+		expect(fresh.current.tracking.total).toBe(42);
+		expect(fresh.current.queues.tracking?.waiting).toBe(7);
+		expect(liveTrackingCalls).toBe(0);
+		expect(liveQueueCalls).toBe(0);
+
+		// Advance clock past freshness threshold -> falls back to live probes
+		now += 180_000;
+		const stale = await service.overview({ window: "5m" });
+		expect(stale.current.tracking.total).toBe(99);
+		expect(liveTrackingCalls).toBe(1);
+		expect(liveQueueCalls).toBe(1);
+	});
 });

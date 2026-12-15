@@ -59,6 +59,7 @@ export class MetadataRefreshScheduler {
 	private inFlight: Promise<number> | undefined;
 	private retryTimer: ReturnType<typeof setTimeout> | undefined;
 	private retryAt = Infinity;
+	private stopped = false;
 	private scheduleRetry(delayMs: number): void {
 		if (!this.timer || Date.now() + delayMs >= this.retryAt) return;
 		if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -91,6 +92,7 @@ export class MetadataRefreshScheduler {
 	}
 
 	start(intervalMs = this.intervalMs): void {
+		this.stopped = false;
 		if (this.timer) return;
 		this.timer = setInterval(() => {
 			if (!this.isAutoRefreshEnabled()) {
@@ -113,6 +115,7 @@ export class MetadataRefreshScheduler {
 	}
 
 	stop(): void {
+		this.stopped = true;
 		if (this.retryTimer) clearTimeout(this.retryTimer);
 		this.retryTimer = undefined;
 		this.retryAt = Infinity;
@@ -138,15 +141,22 @@ export class MetadataRefreshScheduler {
 	}
 
 	private async refreshBatch(now: Temporal.Instant): Promise<number> {
+		if (this.stopped) return 0;
 		const due = await this.deps.listDueMetadata(now, this.batchSize);
 		let refreshed = 0;
 		for (const tracking of due) {
-			if (await this.refreshOne(tracking, now)) refreshed++;
+			if (this.stopped) break;
+			const outcome = await this.refreshOne(tracking, now);
+			if (outcome === "deferred") break;
+			if (outcome === "refreshed") refreshed++;
 		}
 		return refreshed;
 	}
 
-	private async refreshOne(tracking: VideoTracking, now: Temporal.Instant): Promise<boolean> {
+	private async refreshOne(
+		tracking: VideoTracking,
+		now: Temporal.Instant
+	): Promise<"refreshed" | "deferred" | "failed"> {
 		const state = toTrackingState(tracking.state);
 		const nextMetadataAt = toInstant(
 			computeNextMetadataAt(state, new Date(now.epochMilliseconds))
@@ -168,13 +178,12 @@ export class MetadataRefreshScheduler {
 			});
 			await this.deps.trackingRepository.updateSchedule(tracking.aid, {
 				nextMetadataAt,
-				lastError: null,
 			});
 			appLogger.info("Refreshed tracked video metadata", {
 				component: "metadata-refresh",
 				aid: tracking.aid.toString(),
 			});
-			return true;
+			return "refreshed";
 		} catch (error) {
 			if (error instanceof RetryLaterError) {
 				stats.recordMetadataRefresh("deferred", performance.now() - startedAt, {
@@ -187,9 +196,8 @@ export class MetadataRefreshScheduler {
 					nextMetadataAt: toInstant(
 						new Date(Date.now() + error.delayMs + Math.floor(Math.random() * 2_000))
 					),
-					lastError: "network:rate_limited",
 				});
-				return false;
+				return "deferred";
 			}
 			const message = error instanceof Error ? error.message : String(error);
 			stats.recordMetadataRefresh(outcomeOfError(error), performance.now() - startedAt, {
@@ -199,14 +207,13 @@ export class MetadataRefreshScheduler {
 			});
 			await this.deps.trackingRepository.updateSchedule(tracking.aid, {
 				nextMetadataAt,
-				lastError: message,
 			});
 			appLogger.warn("Failed to refresh tracked video metadata", {
 				component: "metadata-refresh",
 				aid: tracking.aid.toString(),
 				error: message,
 			});
-			return false;
+			return "failed";
 		}
 	}
 }

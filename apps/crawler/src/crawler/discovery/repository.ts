@@ -13,7 +13,7 @@ import {
 	isNull,
 	like,
 	lte,
-	notInArray,
+	notExists,
 	or,
 	sql,
 	type SQL,
@@ -594,17 +594,20 @@ export class DiscoveryRepository implements IDiscoveryRepository {
 			const limit = Math.min(Math.max(options.limit, 1), 100);
 			const db = activeDatabase(this.db);
 
-			const recentSources = await db
-				.select({ sourceAid: bilibiliVideoRelation.sourceAid })
-				.from(bilibiliVideoRelation)
-				.where(gte(bilibiliVideoRelation.capturedAt, cooldownCutoff))
-				.limit(2_000);
-			const recentlySampled = [...new Set(recentSources.map((r) => r.sourceAid))];
-
-			const conditions = [gt(videoTracking.velocity, 0)];
-			if (recentlySampled.length > 0) {
-				conditions.push(notInArray(videoTracking.aid, recentlySampled));
-			}
+			const conditions = [
+				gt(videoTracking.velocity, 0),
+				notExists(
+					db
+						.select({ one: sql`1` })
+						.from(bilibiliVideoRelation)
+						.where(
+							and(
+								eq(bilibiliVideoRelation.sourceAid, videoTracking.aid),
+								gte(bilibiliVideoRelation.capturedAt, cooldownCutoff)
+							)
+						)
+				),
+			];
 			if (options.timeWindowDays !== undefined && options.timeWindowDays > 0) {
 				const publishedCutoff = toInstant(
 					new Date(options.now.epochMilliseconds - options.timeWindowDays * 86_400_000)
@@ -753,6 +756,16 @@ export class DiscoveryRepository implements IDiscoveryRepository {
 				.limit(1);
 			return row ?? null;
 		});
+	}
+
+	async getSamples(aids: bigint[]): Promise<DiscoverySample[]> {
+		if (aids.length === 0) return [];
+		return this.trace("discovery.getSamples", () =>
+			activeDatabase(this.db)
+				.select()
+				.from(discoverySample)
+				.where(inArray(discoverySample.aid, aids))
+		);
 	}
 
 	async labelSample(aid: bigint, humanLabel: number): Promise<DiscoverySample | null> {

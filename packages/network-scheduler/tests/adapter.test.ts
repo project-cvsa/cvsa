@@ -173,6 +173,34 @@ describe("createAxiosNetworkTransport", () => {
 		expect(result.errorCode).toBe("NETWORK_FAILURE");
 		expect(result.status).toBe(0);
 	});
+
+	test("preserves multi-value array response headers such as set-cookie", async () => {
+		const axiosInstance = () =>
+			Promise.resolve({
+				status: 200,
+				data: "",
+				headers: {
+					"content-type": "text/html",
+					"set-cookie": [
+						"buvid3=abc; Path=/; Domain=.bilibili.com",
+						"b_nut=1700000123; Path=/; Domain=.bilibili.com",
+					],
+				},
+				config: { headers: {} } as AxiosResponse["config"],
+				statusText: "OK",
+			});
+		const transport = createAxiosNetworkTransport(axiosInstance as unknown as typeof axios);
+
+		const result = await transport.execute({
+			url: "https://www.bilibili.com/",
+			method: "HEAD",
+			requestType: "bilibili:credentials",
+		});
+		expect(result.headers["content-type"]).toBe("text/html");
+		expect(result.headers["set-cookie"]).toBe(
+			"buvid3=abc; Path=/; Domain=.bilibili.com, b_nut=1700000123; Path=/; Domain=.bilibili.com"
+		);
+	});
 });
 
 describe("AdapterRegistry", () => {

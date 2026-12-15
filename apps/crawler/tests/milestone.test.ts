@@ -17,9 +17,19 @@ class MemoryMilestones implements IMilestoneRepository {
 	rows: VideoMilestone[] = [];
 	samples = new Map<bigint, MilestoneSample[]>();
 	candidates = new Map<string, bigint[]>();
+	listCalls = 0;
+	listManyCalls = 0;
 	async list(aid: bigint) {
+		this.listCalls++;
 		return this.rows
 			.filter((row) => row.aid === aid)
+			.sort((a, b) => a.at.epochMilliseconds - b.at.epochMilliseconds);
+	}
+	async listMany(aids: bigint[]) {
+		this.listManyCalls++;
+		const wanted = new Set(aids);
+		return this.rows
+			.filter((row) => wanted.has(row.aid))
 			.sort((a, b) => a.at.epochMilliseconds - b.at.epochMilliseconds);
 	}
 	async insert(rows: VideoMilestoneInsert[]) {
@@ -167,6 +177,34 @@ describe("milestone records", () => {
 		expect(rows).toHaveLength(1);
 		expect(rows[0]).toMatchObject({ threshold: 100000, previousViews: 99999, views: 100010 });
 		expect(rows[0]?.at).toBe(toInstant(new Date(at(20000))).toString());
+	});
+
+	test("observeBatch reads existing milestones once across the entire batch", async () => {
+		const repository = new MemoryMilestones();
+		const service = new MilestoneService(repository);
+		const inserted = await service.observeBatch([
+			{
+				aid: 101n,
+				sample: { at: at(20000), views: 100500 },
+				previous: { at: at(0), views: 99500 },
+				source: "live",
+			},
+			{
+				aid: 102n,
+				sample: { at: at(20000), views: 1000500 },
+				previous: { at: at(0), views: 999500 },
+				source: "live",
+			},
+			{
+				aid: 103n,
+				sample: { at: at(20000), views: 500 },
+				previous: undefined,
+				source: "live",
+			},
+		]);
+		expect(inserted).toBe(3);
+		expect(repository.listManyCalls).toBe(1);
+		expect(repository.listCalls).toBe(0);
 	});
 });
 

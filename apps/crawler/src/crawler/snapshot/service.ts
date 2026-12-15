@@ -2,8 +2,8 @@ import { appLogger } from "@cvsa/logger";
 import type { TrackingPolicyConfig } from "@cvsa/contracts/crawler/policies";
 import { trackingRetryMs } from "../tracking/policy";
 import { traceTask } from "@cvsa/observability";
-import { toInstant } from "@cvsa/snapshot-db";
-import type { BilibiliClient } from "../bilibili";
+import { toInstant, type VideoTracking } from "@cvsa/snapshot-db";
+import type { BilibiliClient, VideoStatsSnapshot } from "../bilibili";
 import { classifyBilibiliError, isTerminalVideoFailure } from "../bilibili/errors";
 import { withBilibiliPurpose } from "../bilibili/requestContext";
 import { createNoopStatsRecorder, type StatsRecorder } from "../stats/types";
@@ -35,6 +35,10 @@ export interface BatchProcessApiError {
 
 export type BatchProcessResult = BatchProcessSuccess | BatchProcessApiError;
 
+const DEFAULT_MAX_CONSECUTIVE_FAILS = 10;
+const MIN_LOCAL_CAPACITY_LEASE_HEADROOM_MS = 2 * 60_000;
+const MAX_RETRY_BACKOFF_MS = 5 * 60_000;
+
 export class SnapshotService {
 	private readonly stats: StatsRecorder;
 	private policy: TrackingPolicyConfig = {};
@@ -48,9 +52,98 @@ export class SnapshotService {
 		private readonly trackingRepo: ITrackingRepository,
 		stats: StatsRecorder = createNoopStatsRecorder(),
 		private readonly milestones?: MilestoneService,
-		private readonly transaction: <T>(work: () => Promise<T>) => Promise<T> = (work) => work()
+		private readonly transaction: <T>(work: () => Promise<T>) => Promise<T> = (work) => work(),
+		private readonly maxConsecutiveFails = DEFAULT_MAX_CONSECUTIVE_FAILS
 	) {
 		this.stats = stats;
+	}
+
+	private buildSettledUpdate(
+		aid: bigint,
+		views: number,
+		capturedAt: ReturnType<typeof toInstant>,
+		capturedMs: number,
+		tracking: VideoTracking | undefined,
+		recentSnapshots: Array<{ capturedAt: Date; views: number }> | undefined
+	): UpdateScheduleInput {
+		const acceptedAt =
+			tracking?.state === "new"
+				? tracking.firstCapturedAt
+					? new Date(tracking.firstCapturedAt.epochMilliseconds)
+					: tracking.lastCapturedAt
+						? new Date(tracking.lastCapturedAt.epochMilliseconds)
+						: new Date(capturedMs)
+				: undefined;
+		const next = evaluateNextSchedule({
+			aid,
+			currentState: trackingState(tracking?.state),
+			currentViews: views,
+			previousViews: tracking?.lastViews,
+			lastCapturedAt: tracking?.lastCapturedAt
+				? new Date(tracking.lastCapturedAt.epochMilliseconds)
+				: null,
+			currentTime: capturedMs,
+			publishedAt: tracking?.publishedAt
+				? new Date(tracking.publishedAt.epochMilliseconds)
+				: null,
+			acceptedAt,
+			targetMilestone: tracking?.targetMilestone,
+			consecutiveFails: 0,
+			policy: this.policy,
+			recentSnapshots,
+		});
+		return {
+			state: next.nextState,
+			nextSnapshotAt: toInstant(next.nextSnapshotAt),
+			lastViews: views,
+			firstCapturedAt: tracking?.firstCapturedAt ?? tracking?.lastCapturedAt ?? capturedAt,
+			lastCapturedAt: capturedAt,
+			velocity: next.velocity,
+			targetMilestone: next.targetMilestone,
+			etaHours: next.etaHours,
+			priority: next.priority,
+			consecutiveFails: 0,
+			// A committed sample fully settles the job: release the in-flight
+			// lease, clear the failure, and book the next metadata refresh.
+			leaseUntil: null,
+			eligibleAt: null,
+			lastError: null,
+			scheduleReason: toScheduleReason(next),
+			nextMetadataAt:
+				tracking?.nextMetadataAt ??
+				toInstant(computeNextMetadataAt(next.nextState, capturedMs)),
+		};
+	}
+
+	private buildFailureUpdate(
+		row: VideoTracking,
+		nowMs: number,
+		lastError: string,
+		failureKind: "transient" | "unavailable"
+	): UpdateScheduleInput {
+		const nextFails = row.consecutiveFails + 1;
+		const next = evaluateNextSchedule({
+			aid: row.aid,
+			currentState: trackingState(row.state),
+			currentViews: row.lastViews,
+			currentTime: nowMs,
+			consecutiveFails: nextFails,
+			failureKind,
+			policy: this.policy,
+		});
+		return {
+			state: next.nextState,
+			nextSnapshotAt: toInstant(next.nextSnapshotAt),
+			priority: next.priority,
+			leaseUntil: null,
+			eligibleAt: null,
+			consecutiveFails: nextFails,
+			lastError,
+			scheduleReason: toScheduleReason(next),
+			...(failureKind === "unavailable"
+				? { nextMetadataAt: toInstant(computeNextMetadataAt(next.nextState, nowMs)) }
+				: {}),
+		};
 	}
 
 	async retryBatch(
@@ -59,35 +152,226 @@ export class SnapshotService {
 		reason: string,
 		leaseUntil?: string
 	): Promise<{ aids: string[]; leaseUntil: string; delayMs: number }> {
+		const now = Date.now();
+		if (
+			reason === "local_capacity" &&
+			leaseUntil &&
+			requestedMs !== undefined &&
+			Number.isFinite(Date.parse(leaseUntil)) &&
+			Date.parse(leaseUntil) - (now + requestedMs) > MIN_LOCAL_CAPACITY_LEASE_HEADROOM_MS
+		) {
+			return {
+				aids: aids.map(String),
+				leaseUntil,
+				delayMs: requestedMs,
+			};
+		}
+
 		return this.transaction(async () => {
 			const expected = leaseUntil ? toInstant(new Date(leaseUntil)) : undefined;
 			const rows = (await this.trackingRepo.getTrackings(aids.map(BigInt))).filter(
 				(row) =>
 					!expected || row.leaseUntil?.epochMilliseconds === expected.epochMilliseconds
 			);
-			const delayMs =
-				requestedMs ??
-				Math.min(...rows.map((row) => trackingRetryMs(row.state, this.policy)));
-			const effectiveDelay = rows.length === 0 ? 0 : delayMs;
-			const renewed = new Date(Date.now() + effectiveDelay + 5 * 60000);
-			const updates = rows.map((row) => ({
+			if (rows.length === 0) {
+				const fallbackLease = leaseUntil ?? new Date(now + 5 * 60_000).toISOString();
+				return { aids: [], leaseUntil: fallbackLease, delayMs: 0 };
+			}
+
+			const retryRows =
+				reason === "local_capacity"
+					? rows
+					: rows.filter((row) => row.consecutiveFails + 1 < this.maxConsecutiveFails);
+			const exhaustedRows =
+				reason === "local_capacity"
+					? []
+					: rows.filter((row) => row.consecutiveFails + 1 >= this.maxConsecutiveFails);
+
+			const computedDelay =
+				retryRows.length === 0
+					? 0
+					: (requestedMs ??
+						Math.min(
+							...retryRows.map((row) => {
+								const base = trackingRetryMs(row.state, this.policy);
+								const failAttempt =
+									reason === "local_capacity" ? 1 : row.consecutiveFails + 1;
+								return Math.min(
+									base * 2 ** Math.max(0, failAttempt - 1),
+									MAX_RETRY_BACKOFF_MS
+								);
+							})
+						));
+
+			if (
+				reason === "local_capacity" &&
+				expected &&
+				expected.epochMilliseconds - (now + computedDelay) >
+					MIN_LOCAL_CAPACITY_LEASE_HEADROOM_MS
+			) {
+				return {
+					aids: rows.map((row) => row.aid.toString()),
+					leaseUntil: expected.toString(),
+					delayMs: computedDelay,
+				};
+			}
+
+			const renewed = new Date(now + computedDelay + 5 * 60_000);
+			const updates: Array<{
+				aid: bigint;
+				update: UpdateScheduleInput;
+				expectedLeaseUntil?: ReturnType<typeof toInstant>;
+			}> = retryRows.map((row) => ({
 				aid: row.aid,
 				update: {
 					leaseUntil: toInstant(renewed),
-					eligibleAt: toInstant(new Date(Date.now() + effectiveDelay)),
+					eligibleAt: toInstant(new Date(now + computedDelay)),
 					...(reason === "local_capacity"
 						? {}
 						: { consecutiveFails: row.consecutiveFails + 1, lastError: reason }),
 				},
 				expectedLeaseUntil: expected,
 			}));
+
+			const exhaustionKind =
+				reason === "video_missing_from_stats_response" ? "unavailable" : "transient";
+			for (const row of exhaustedRows) {
+				appLogger.warn(
+					exhaustionKind === "unavailable"
+						? "Archiving video after exceeding consecutive missing-stats failure cap"
+						: "Releasing snapshot batch lease after exceeding consecutive transient failure cap",
+					{
+						component: "snapshot-service",
+						aid: row.aid.toString(),
+						consecutiveFails: row.consecutiveFails + 1,
+						lastError: reason,
+					}
+				);
+				updates.push({
+					aid: row.aid,
+					update: this.buildFailureUpdate(row, now, reason, exhaustionKind),
+					expectedLeaseUntil: expected,
+				});
+			}
+
 			await this.trackingRepo.updateSchedules(updates);
 			return {
-				aids: rows.map((row) => row.aid.toString()),
+				aids: retryRows.map((row) => row.aid.toString()),
 				leaseUntil: renewed.toISOString(),
-				delayMs: effectiveDelay,
+				delayMs: computedDelay,
 			};
 		});
+	}
+
+	private async commitStats(
+		receivedStats: VideoStatsSnapshot[],
+		capturedMs: number,
+		requestedAids: bigint[],
+		expectedLeaseUntil: ReturnType<typeof toInstant> | undefined,
+		timing: { scheduledAt?: string; requestStartedAt: string }
+	): Promise<number> {
+		if (receivedStats.length === 0) return 0;
+		const capturedAt = toInstant(new Date(capturedMs));
+		const inserted = await this.snapshotRepo.createSnapshots(
+			receivedStats.map((stat) => ({
+				aid: BigInt(stat.aid),
+				capturedAt,
+				views: stat.views,
+				coins: stat.coins,
+				likes: stat.likes,
+				favorites: stat.favorites,
+				shares: stat.shares,
+				danmakus: stat.danmakus,
+				replies: stat.replies,
+			}))
+		);
+		this.stats.record("videosRecorded", inserted);
+		if (receivedStats.length > inserted)
+			this.stats.record("videoInsertConflicts", receivedStats.length - inserted);
+
+		const trackings = await this.trackingRepo.getTrackings(requestedAids);
+		const trackingMap = new Map(trackings.map((t) => [t.aid, t]));
+
+		if (this.milestones) {
+			await this.milestones.observeBatch(
+				receivedStats.map((stat) => {
+					const aid = BigInt(stat.aid);
+					const tracking = trackingMap.get(aid);
+					return {
+						aid,
+						sample: { at: capturedAt.toString(), views: stat.views },
+						previous: tracking?.lastCapturedAt
+							? {
+									at: tracking.lastCapturedAt.toString(),
+									views: tracking.lastViews,
+								}
+							: undefined,
+						source: "live" as const,
+						extra: tracking?.targetMilestone,
+						timing,
+					};
+				})
+			);
+		}
+
+		const activeAids = receivedStats
+			.map((s) => BigInt(s.aid))
+			.filter((aid) => trackingMap.get(aid)?.state !== "archive");
+		const historiesByAid =
+			activeAids.length > 0 && this.snapshotRepo.getSchedulingHistories
+				? await this.snapshotRepo.getSchedulingHistories(activeAids, capturedAt)
+				: undefined;
+
+		const scheduleUpdates: Array<{
+			aid: bigint;
+			update: UpdateScheduleInput;
+			expectedLeaseUntil?: ReturnType<typeof toInstant>;
+		}> = [];
+
+		for (const stat of receivedStats) {
+			const aid = BigInt(stat.aid);
+			const tracking = trackingMap.get(aid);
+			if (
+				tracking &&
+				tracking.state === "milestone" &&
+				tracking.targetMilestone &&
+				stat.views >= tracking.targetMilestone
+			) {
+				appLogger.info("Video achieved target milestone", {
+					component: "snapshot-service",
+					aid: aid.toString(),
+					milestone: tracking.targetMilestone,
+					views: stat.views,
+				});
+			}
+
+			let recentSnapshots: Array<{ capturedAt: Date; views: number }> | undefined;
+			if (tracking?.state !== "archive") {
+				const history = historiesByAid
+					? (historiesByAid.get(aid) ?? [])
+					: await this.snapshotRepo.getSchedulingHistory(aid, capturedAt);
+				recentSnapshots = history.map((h) => ({
+					capturedAt: new Date(h.capturedAt.epochMilliseconds),
+					views: h.views,
+				}));
+			}
+
+			scheduleUpdates.push({
+				aid,
+				update: this.buildSettledUpdate(
+					aid,
+					stat.views,
+					capturedAt,
+					capturedMs,
+					tracking,
+					recentSnapshots
+				),
+				expectedLeaseUntil,
+			});
+		}
+
+		await this.trackingRepo.updateSchedules(scheduleUpdates);
+		return inserted;
 	}
 
 	async processBatch(
@@ -133,151 +417,15 @@ export class SnapshotService {
 			}
 
 			const result = await this.transaction(async (): Promise<BatchProcessSuccess> => {
-				const capturedAt = toInstant(new Date(response.time));
 				const receivedStats = response.data;
 				const receivedAidSet = new Set(receivedStats.map((s) => BigInt(s.aid)));
-
-				// Bulk write snapshots into VideoSnapshot
-				let inserted = 0;
-				if (receivedStats.length > 0) {
-					inserted = await this.snapshotRepo.createSnapshots(
-						receivedStats.map((stat) => ({
-							aid: BigInt(stat.aid),
-							capturedAt,
-							views: stat.views,
-							coins: stat.coins,
-							likes: stat.likes,
-							favorites: stat.favorites,
-							shares: stat.shares,
-							danmakus: stat.danmakus,
-							replies: stat.replies,
-						}))
-					);
-					this.stats.record("videosRecorded", inserted);
-					if (receivedStats.length > inserted)
-						this.stats.record("videoInsertConflicts", receivedStats.length - inserted);
-				}
-
-				// Retrieve tracking state for all requested videos
-				const trackings = await this.trackingRepo.getTrackings(uniqueBigIntAids);
-				const trackingMap = new Map(trackings.map((t) => [t.aid, t]));
-
-				const activeAids = receivedStats
-					.map((s) => BigInt(s.aid))
-					.filter((aid) => trackingMap.get(aid)?.state !== "archive");
-				const historiesByAid =
-					activeAids.length > 0 && this.snapshotRepo.getSchedulingHistories
-						? await this.snapshotRepo.getSchedulingHistories(activeAids, capturedAt)
-						: undefined;
-
-				const scheduleUpdates: Array<{
-					aid: bigint;
-					update: UpdateScheduleInput;
-					expectedLeaseUntil?: ReturnType<typeof toInstant>;
-				}> = [];
-
-				// Process received stats and update tracking
-				for (const stat of receivedStats) {
-					const aid = BigInt(stat.aid);
-					const tracking = trackingMap.get(aid);
-					await this.milestones?.observe(
-						aid,
-						{ at: capturedAt.toString(), views: stat.views },
-						tracking?.lastCapturedAt
-							? { at: tracking.lastCapturedAt.toString(), views: tracking.lastViews }
-							: undefined,
-						"live",
-						tracking?.targetMilestone,
-						{ scheduledAt, requestStartedAt }
-					);
-
-					// Check milestone achievement
-					if (
-						tracking &&
-						tracking.state === "milestone" &&
-						tracking.targetMilestone &&
-						stat.views >= tracking.targetMilestone
-					) {
-						appLogger.info("Video achieved target milestone", {
-							component: "snapshot-service",
-							aid: aid.toString(),
-							milestone: tracking.targetMilestone,
-							views: stat.views,
-						});
-					}
-
-					// Fetch recent history for active videos so multi-window milestone ETA
-					// can evaluate 100k, 1M, 10M+ targets across all non-archived states.
-					let recentSnapshots: Array<{ capturedAt: Date; views: number }> | undefined;
-					if (tracking?.state !== "archive") {
-						const history = historiesByAid
-							? (historiesByAid.get(aid) ?? [])
-							: await this.snapshotRepo.getSchedulingHistory(aid, capturedAt);
-						recentSnapshots = history.map((h) => ({
-							capturedAt: new Date(h.capturedAt.epochMilliseconds),
-							views: h.views,
-						}));
-					}
-
-					// For new videos, anchor the 1.5/3/5/10m initial sampling cadence to
-					// the first captured snapshot time recorded on the tracking row.
-					const acceptedAt =
-						tracking?.state === "new"
-							? tracking.firstCapturedAt
-								? new Date(tracking.firstCapturedAt.epochMilliseconds)
-								: tracking.lastCapturedAt
-									? new Date(tracking.lastCapturedAt.epochMilliseconds)
-									: new Date(capturedAt.epochMilliseconds)
-							: undefined;
-
-					const next = evaluateNextSchedule({
-						aid,
-						currentState: trackingState(tracking?.state),
-						currentViews: stat.views,
-						previousViews: tracking?.lastViews,
-						lastCapturedAt: tracking?.lastCapturedAt
-							? new Date(tracking.lastCapturedAt.epochMilliseconds)
-							: null,
-						currentTime: response.time,
-						publishedAt: tracking?.publishedAt
-							? new Date(tracking.publishedAt.epochMilliseconds)
-							: null,
-						acceptedAt,
-						targetMilestone: tracking?.targetMilestone,
-						consecutiveFails: 0,
-						policy: this.policy,
-						recentSnapshots,
-					});
-
-					scheduleUpdates.push({
-						aid,
-						update: {
-							state: next.nextState,
-							nextSnapshotAt: toInstant(next.nextSnapshotAt),
-							lastViews: stat.views,
-							firstCapturedAt:
-								tracking?.firstCapturedAt ?? tracking?.lastCapturedAt ?? capturedAt,
-							lastCapturedAt: capturedAt,
-							velocity: next.velocity,
-							targetMilestone: next.targetMilestone,
-							etaHours: next.etaHours,
-							priority: next.priority,
-							consecutiveFails: 0,
-							// A committed sample fully settles the job: release the in-flight
-							// lease, clear the failure, and book the next metadata refresh.
-							leaseUntil: null,
-							eligibleAt: null,
-							lastError: null,
-							scheduleReason: toScheduleReason(next),
-							nextMetadataAt:
-								tracking?.nextMetadataAt ??
-								toInstant(computeNextMetadataAt(next.nextState, response.time)),
-						},
-						expectedLeaseUntil,
-					});
-				}
-
-				await this.trackingRepo.updateSchedules(scheduleUpdates);
+				const inserted = await this.commitStats(
+					receivedStats,
+					response.time,
+					uniqueBigIntAids,
+					expectedLeaseUntil,
+					{ scheduledAt, requestStartedAt }
+				);
 
 				// Handle videos missing from Bilibili's response (e.g. deleted or private)
 				const missingAids = uniqueBigIntAids.filter((aid) => !receivedAidSet.has(aid));
@@ -299,48 +447,70 @@ export class SnapshotService {
 			const pending = await this.trackingRepo.getTrackings(
 				(result.retryAids ?? []).map(BigInt)
 			);
-			const unavailable = new Set<string>();
+			const settled = new Set<string>();
+			let fallbackInserted = 0;
 			for (const row of pending) {
 				if (row.lastError !== "video_missing_from_stats_response") continue;
 				try {
-					await withBilibiliPurpose("tracking", () =>
+					const details = await withBilibiliPurpose("tracking", () =>
 						this.bilibiliClient.getVideoDetails(row.aid)
 					);
+					const detailStat = details.View?.stat;
+					const nowMs = Date.now();
+					if (detailStat && typeof detailStat.view === "number") {
+						fallbackInserted += await this.transaction(() =>
+							this.commitStats(
+								[
+									{
+										aid: Number(row.aid),
+										views: detailStat.view,
+										coins: detailStat.coin ?? 0,
+										likes: detailStat.like ?? 0,
+										favorites: detailStat.favorite ?? 0,
+										shares: detailStat.share ?? 0,
+										danmakus: detailStat.danmaku ?? 0,
+										replies: detailStat.reply ?? 0,
+									},
+								],
+								nowMs,
+								[row.aid],
+								expectedLeaseUntil,
+								{ scheduledAt, requestStartedAt }
+							)
+						);
+					} else {
+						await this.trackingRepo.updateSchedule(
+							row.aid,
+							this.buildFailureUpdate(
+								row,
+								nowMs,
+								"video_missing_from_stats_response",
+								"unavailable"
+							),
+							expectedLeaseUntil
+						);
+					}
+					settled.add(String(row.aid));
 				} catch (error) {
 					const failure = classifyBilibiliError(error);
 					if (!isTerminalVideoFailure(failure)) throw error;
-					const next = evaluateNextSchedule({
-						aid: row.aid,
-						currentState: trackingState(row.state),
-						currentViews: row.lastViews,
-						currentTime: Date.now(),
-						consecutiveFails: row.consecutiveFails + 1,
-						failureKind: "unavailable",
-						policy: this.policy,
-					});
 					await this.trackingRepo.updateSchedule(
 						row.aid,
-						{
-							state: next.nextState,
-							nextSnapshotAt: toInstant(next.nextSnapshotAt),
-							priority: next.priority,
-							leaseUntil: null,
-							eligibleAt: null,
-							consecutiveFails: row.consecutiveFails + 1,
-							lastError: `bilibili:video_${failure.kind}:${failure.code}`,
-							scheduleReason: toScheduleReason(next),
-							nextMetadataAt: toInstant(
-								computeNextMetadataAt(next.nextState, Date.now())
-							),
-						},
+						this.buildFailureUpdate(
+							row,
+							Date.now(),
+							`bilibili:video_${failure.kind}:${failure.code}`,
+							"unavailable"
+						),
 						expectedLeaseUntil
 					);
-					unavailable.add(String(row.aid));
+					settled.add(String(row.aid));
 				}
 			}
 			return {
 				...result,
-				retryAids: result.retryAids?.filter((aid) => !unavailable.has(aid)),
+				inserted: result.inserted + fallbackInserted,
+				retryAids: result.retryAids?.filter((aid) => !settled.has(aid)),
 			};
 		});
 	}

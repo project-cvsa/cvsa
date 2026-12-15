@@ -1,4 +1,4 @@
-import { and, count, desc, gte, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, count, desc, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import {
 	discoverySample,
 	toInstant,
@@ -157,16 +157,22 @@ export class CrawlerStatsStateRepository {
 		const [row] = await this.db
 			.select({
 				samples: sql<number>`count(*)::int`,
-				truePositive: sql<number>`count(*) filter (where ${discoverySample.humanLabel} = 1 and ${discoverySample.decision} = 'accepted')::int`,
-				falsePositive: sql<number>`count(*) filter (where ${discoverySample.humanLabel} = 0 and ${discoverySample.decision} = 'accepted')::int`,
-				trueNegative: sql<number>`count(*) filter (where ${discoverySample.humanLabel} = 0 and ${discoverySample.decision} = 'rejected')::int`,
-				falseNegative: sql<number>`count(*) filter (where ${discoverySample.humanLabel} = 1 and ${discoverySample.decision} = 'rejected')::int`,
+				truePositive: sql<number>`count(*) filter (where ${discoverySample.humanLabel} = 1 and ${discoverySample.decision} in ('whitelist', 'model_accepted'))::int`,
+				falsePositive: sql<number>`count(*) filter (where ${discoverySample.humanLabel} = 0 and ${discoverySample.decision} in ('whitelist', 'model_accepted'))::int`,
+				trueNegative: sql<number>`count(*) filter (where ${discoverySample.humanLabel} = 0 and ${discoverySample.decision} = 'model_rejected')::int`,
+				falseNegative: sql<number>`count(*) filter (where ${discoverySample.humanLabel} = 1 and ${discoverySample.decision} = 'model_rejected')::int`,
 			})
 			.from(discoverySample)
 			.where(
 				and(
 					gte(discoverySample.labeledAt, toInstant(new Date(from))),
-					lt(discoverySample.labeledAt, toInstant(new Date(to)))
+					lt(discoverySample.labeledAt, toInstant(new Date(to))),
+					isNotNull(discoverySample.humanLabel),
+					inArray(discoverySample.decision, [
+						"whitelist",
+						"model_accepted",
+						"model_rejected",
+					])
 				)
 			);
 		const samples = row?.samples ?? 0;

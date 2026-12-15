@@ -97,7 +97,7 @@ export function browserRequestHeaders(
 		headers["upgrade-insecure-requests"] = "1";
 	} else {
 		headers.accept = supplied.accept ?? "application/json, text/plain, */*";
-		headers.referer = initiator.href;
+		headers.referer = supplied.referer ?? initiator.href;
 		headers["sec-fetch-site"] =
 			target.origin === initiator.origin
 				? "same-origin"

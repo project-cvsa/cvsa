@@ -22,7 +22,12 @@ function responseHeaders(
 	const values: Record<string, string> = {};
 
 	for (const [key, value] of Object.entries(headers)) {
-		if (typeof value === "string") values[key] = value;
+		if (typeof value === "string") {
+			values[key] = value;
+		} else if (Array.isArray(value)) {
+			const parts = value.filter((item): item is string => typeof item === "string");
+			if (parts.length > 0) values[key] = parts.join(", ");
+		}
 	}
 
 	return values;

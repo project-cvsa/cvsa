@@ -52,6 +52,8 @@ import type { TrackingState } from "../tracking/types";
 export interface FakeMqState {
 	connected: boolean;
 	closed: boolean;
+	workersStarted: boolean;
+	workersClosed: boolean;
 	queuedJobs: FakeMqJob[];
 	workerNames: string[];
 	/** Counts returned by `getJobCounts`; tests mutate this to simulate depth. */
@@ -134,6 +136,8 @@ export function createFakeMq(): CrawlerMq & { state: FakeMqState } {
 	const state: FakeMqState = {
 		connected: false,
 		closed: false,
+		workersStarted: false,
+		workersClosed: false,
 		queuedJobs: [],
 		workerNames: [],
 		jobCounts: { waiting: 0, active: 0, delayed: 0, failed: 0, completed: 0 },
@@ -144,6 +148,12 @@ export function createFakeMq(): CrawlerMq & { state: FakeMqState } {
 		state,
 		async connect(): Promise<void> {
 			state.connected = true;
+		},
+		async startWorkers(): Promise<void> {
+			state.workersStarted = true;
+		},
+		async closeWorkers(): Promise<void> {
+			state.workersClosed = true;
 		},
 		createQueue<T>(name: string, options: JobsOptions = {}): CrawlerQueue<T> {
 			state.queueOptions[name] = options;
@@ -224,7 +234,12 @@ export function createFakeMq(): CrawlerMq & { state: FakeMqState } {
 		},
 		createWorker<T>(name: string, _processor: CrawlerProcessor<T>): CrawlerWorker {
 			state.workerNames.push(name);
-			return { async close(): Promise<void> {} };
+			return {
+				async start(): Promise<void> {
+					state.workersStarted = true;
+				},
+				async close(): Promise<void> {},
+			};
 		},
 		async close(): Promise<void> {
 			state.closed = true;
@@ -814,6 +829,15 @@ export class InMemoryDiscoveryRepository implements IDiscoveryRepository {
 		return this.samples.get(aid) ?? null;
 	}
 
+	async getSamples(aids: bigint[]): Promise<DiscoverySample[]> {
+		const result: DiscoverySample[] = [];
+		for (const aid of aids) {
+			const row = this.samples.get(aid);
+			if (row) result.push(row);
+		}
+		return result;
+	}
+
 	async labelSample(aid: bigint, humanLabel: number): Promise<DiscoverySample | null> {
 		const existing = this.samples.get(aid);
 		if (!existing) return null;
@@ -1132,6 +1156,10 @@ export class InMemoryStatsStore implements StatsStore {
 			});
 		}
 		const states = await this.listStates(from, to);
+		const latestStates = await this.listStates(
+			from,
+			toInstant(new Date(to.epochMilliseconds + 60_000))
+		);
 		return {
 			minutes,
 			coveredBucketTimes: [
@@ -1140,7 +1168,7 @@ export class InMemoryStatsStore implements StatsStore {
 			legacy: await this.listLegacyMinutes(from, to),
 			instances: await this.listInstances(from, to),
 			states,
-			latestStates: states,
+			latestStates,
 			hours,
 			pendingHours,
 			availability: await this.listAvailability(),
