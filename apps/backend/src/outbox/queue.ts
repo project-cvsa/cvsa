@@ -6,7 +6,8 @@ import type { OutboxEntryDto } from "./dto";
 
 const QUEUE_NAME = "outbox";
 
-let connection: IORedis | undefined;
+let queueConnection: IORedis | undefined;
+const workerConnections = new Set<IORedis>();
 
 /**
  * A Redis URL may embed a password (`redis://:secret@host:6379`), so only the
@@ -21,22 +22,35 @@ function redisEndpoint(redisUrl: string): string {
 	}
 }
 
-function getConnection(): IORedis {
-	if (!connection) {
-		appLogger.debug("Connecting to outbox Redis", {
-			component: "outbox-queue",
+function createRedisConnection(role: "queue" | "worker"): IORedis {
+	appLogger.debug("Connecting to outbox Redis", {
+		component: `outbox-${role}`,
+		endpoint: redisEndpoint(env.REDIS_URL),
+	});
+	// BullMQ Worker requires a dedicated connection without commandTimeout so blocking
+	// commands (BZPOPMIN/BLMOVE) never starve producer commands or trip spurious timeouts.
+	const client = new IORedis(env.REDIS_URL, {
+		maxRetriesPerRequest: null,
+	});
+	client.on("error", (err: Error) => {
+		appLogger.error(`Outbox Redis ${role} connection error: ${err.message}`, {
+			component: `outbox-${role}`,
 			endpoint: redisEndpoint(env.REDIS_URL),
 		});
-		connection = new IORedis(env.REDIS_URL, {
-			maxRetriesPerRequest: null,
-		});
+	});
+	return client;
+}
+
+function getQueueConnection(): IORedis {
+	if (!queueConnection) {
+		queueConnection = createRedisConnection("queue");
 	}
-	return connection;
+	return queueConnection;
 }
 
 export const outboxQueue: Queue<OutboxEntryDto, unknown, string, OutboxEntryDto, unknown, string> =
 	new Queue<OutboxEntryDto>(QUEUE_NAME, {
-		connection: getConnection(),
+		connection: getQueueConnection(),
 		defaultJobOptions: {
 			attempts: 5,
 			backoff: {
@@ -54,8 +68,11 @@ export const outboxQueue: Queue<OutboxEntryDto, unknown, string, OutboxEntryDto,
 export function createOutboxWorker(
 	processor: (job: Job<OutboxEntryDto>) => Promise<void>
 ): Worker<OutboxEntryDto> {
+	const workerConnection = createRedisConnection("worker");
+	workerConnections.add(workerConnection);
+
 	const worker = new Worker<OutboxEntryDto>(QUEUE_NAME, processor, {
-		connection: getConnection(),
+		connection: workerConnection,
 		concurrency: 5,
 	});
 
@@ -67,13 +84,33 @@ export function createOutboxWorker(
 		appLogger.error(`Outbox job ${job?.id} failed: ${err.message}`);
 	});
 
+	worker.on("closed", () => {
+		if (workerConnections.delete(workerConnection)) {
+			void workerConnection.quit().catch(() => {
+				workerConnection.disconnect();
+			});
+		}
+	});
+
 	return worker;
 }
 
 export async function closeOutboxInfrastructure(): Promise<void> {
 	await outboxQueue.close();
-	if (connection) {
-		await connection.quit();
-		connection = undefined;
+	if (queueConnection) {
+		const conn = queueConnection;
+		queueConnection = undefined;
+		await conn.quit().catch(() => {
+			conn.disconnect();
+		});
 	}
+	const pendingWorkerConns = [...workerConnections];
+	workerConnections.clear();
+	await Promise.all(
+		pendingWorkerConns.map((conn) =>
+			conn.quit().catch(() => {
+				conn.disconnect();
+			})
+		)
+	);
 }

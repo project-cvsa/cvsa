@@ -1,14 +1,24 @@
-import { type Session, type User, db, session, toInstant, user } from "@cvsa/db";
-import { eq } from "drizzle-orm";
+import {
+	type Session,
+	type User,
+	db,
+	permission,
+	role,
+	rolePermission,
+	session,
+	toInstant,
+	user,
+} from "@cvsa/db";
+import { and, eq, isNull } from "drizzle-orm";
 import { getRandomId } from "./randomId";
 import { generateSessionToken } from "./token";
 import { parseTokenFromHeaders, SESSION_MAX_AGE_SECONDS } from "./cookies";
-import { getRoleNameById } from "./user/roles";
 
 export interface SessionWithUser {
 	session: Session;
 	user: User;
 	roleName: string | null;
+	permissions: readonly string[];
 }
 
 export async function createSession(
@@ -35,25 +45,51 @@ export async function createSession(
 }
 
 export async function getSessionByToken(token: string): Promise<SessionWithUser | null> {
-	const [found] = await db.select().from(session).where(eq(session.token, token)).limit(1);
-	if (!found) {
+	const rows = await db
+		.select({
+			session,
+			user,
+			roleName: role.name,
+			permissionAction: permission.action,
+		})
+		.from(session)
+		.innerJoin(user, eq(session.userId, user.id))
+		.leftJoin(role, and(eq(user.roleId, role.id), isNull(role.deletedAt)))
+		.leftJoin(rolePermission, eq(role.id, rolePermission.roleId))
+		.leftJoin(
+			permission,
+			and(eq(rolePermission.permissionId, permission.id), isNull(permission.deletedAt))
+		)
+		.where(eq(session.token, token));
+
+	const first = rows[0];
+	if (!first) {
 		return null;
 	}
 
 	const now = Date.now();
-	const expiresEpoch = found.expiresAt.epochMilliseconds;
+	const expiresEpoch = first.session.expiresAt.epochMilliseconds;
 	if (expiresEpoch <= now) {
 		await db.delete(session).where(eq(session.token, token));
 		return null;
 	}
 
-	const [foundUser] = await db.select().from(user).where(eq(user.id, found.userId)).limit(1);
-	if (!foundUser) {
-		return null;
-	}
+	const permissions = [
+		...new Set(
+			rows
+				.map((row) => row.permissionAction)
+				.filter(
+					(action): action is string => typeof action === "string" && action.length > 0
+				)
+		),
+	];
 
-	const roleName = foundUser.roleId ? await getRoleNameById(foundUser.roleId) : null;
-	return { session: found, user: foundUser, roleName };
+	return {
+		session: first.session,
+		user: first.user,
+		roleName: first.roleName ?? null,
+		permissions,
+	};
 }
 
 export async function deleteSessionByToken(token: string): Promise<void> {

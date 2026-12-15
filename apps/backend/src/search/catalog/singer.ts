@@ -21,19 +21,17 @@ export class SingerSearchService extends ISearchService<
 		singer: SingerDetailsResponseDto,
 		language: string
 	): Promise<SingerSearchIndex> {
-		const vectors = await this.embeddingManager.embeddings.post({
-			texts: [
-				`Name: ${this.getName(singer, language) ?? ""}
+		const vector = await this.getEmbedding(
+			`Name: ${this.getName(singer, language) ?? ""}
 Description: ${this.getDescription(singer, language) ?? ""}
-`,
-			],
-		});
+`
+		);
 		return {
 			id: singer.id,
 			name: this.getName(singer, language) ?? undefined,
 			language: singer.language,
 			description: this.getDescription(singer, language) ?? undefined,
-			_vectors: this.buildVectors(vectors.data?.embeddings[0]),
+			_vectors: this.buildVectors(vector),
 		};
 	}
 }

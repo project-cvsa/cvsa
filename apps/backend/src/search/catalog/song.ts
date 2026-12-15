@@ -44,16 +44,14 @@ export class SongSearchService extends ISearchService<SongDetailsResponseDto, So
 			return data.filter((item): item is string => Boolean(item));
 		};
 
-		const vectors = await this.embeddingManager.embeddings.post({
-			texts: [
-				`Name: ${this.getName(song, language) ?? ""}
+		const vector = await this.getEmbedding(
+			`Name: ${this.getName(song, language) ?? ""}
 Lyrics: ${getLyrics() ?? ""}
 Description: ${this.getDescription(song, language) ?? ""}
 Singers: ${getSingers().join(", ")}
 Artists: ${getArtists().join(", ")}
-`,
-			],
-		});
+`
+		);
 		return {
 			id: song.id,
 			name: this.getName(song, language) ?? undefined,
@@ -68,7 +66,7 @@ Artists: ${getArtists().join(", ")}
 				.map((item) => item.engine)
 				.filter((e): e is string => typeof e === "string"),
 			publishedAt: song.publishedAt ? new Date(song.publishedAt).getTime() : undefined,
-			_vectors: this.buildVectors(vectors.data?.embeddings[0]),
+			_vectors: this.buildVectors(vector),
 		};
 	}
 }

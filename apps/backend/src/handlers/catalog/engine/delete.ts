@@ -10,10 +10,11 @@ export const engineDeleteHandler = new Elysia({ name: "engineDeleteHandler" })
 	.use(authMiddleware)
 	.delete(
 		"/engine/:id",
-		async ({ params, set, user, roleName }) => {
+		async ({ params, set, user, roleName, permissions }) => {
 			const actor = createUserPrincipal({
 				userId: user.id,
 				roles: roleName ? [roleName] : [],
+				permissions,
 			});
 			await traceTask("engineWriter.delete", async () => {
 				await engineWriter.delete(actor, params.id);

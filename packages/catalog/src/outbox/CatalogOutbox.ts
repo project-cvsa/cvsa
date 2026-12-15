@@ -1,7 +1,21 @@
 import { type JsonValue, type Outbox, type OutboxStatus, type TxClient, outbox } from "@cvsa/db";
 
+/** Canonical aggregate types indexed in search and dispatched by the outbox worker. */
+export const OUTBOX_AGGREGATE_TYPES = ["song", "artist", "singer", "artistRole"] as const;
+
+export type OutboxAggregateType = (typeof OUTBOX_AGGREGATE_TYPES)[number];
+
+/** All catalog aggregate types recorded in `meta.outbox` (including unindexed aggregates). */
+export type CatalogOutboxAggregateType = OutboxAggregateType | "engine";
+
+const OUTBOX_AGGREGATE_TYPE_SET: ReadonlySet<string> = new Set(OUTBOX_AGGREGATE_TYPES);
+
+export function isOutboxAggregateType(value: string): value is OutboxAggregateType {
+	return OUTBOX_AGGREGATE_TYPE_SET.has(value);
+}
+
 export interface RecordOutboxEventParams {
-	aggregateType: string;
+	aggregateType: CatalogOutboxAggregateType;
 	aggregateId: number;
 	eventType: string;
 	payload?: JsonValue;

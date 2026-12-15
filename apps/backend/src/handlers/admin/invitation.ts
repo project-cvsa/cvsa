@@ -48,13 +48,14 @@ export const invitationAdminHandler = new Elysia({ prefix: "/admin/invitations" 
 	)
 	.post(
 		"/",
-		async ({ body, user }) => {
+		async ({ body, user, roleName }) => {
 			const result = await invitationService.create({
 				code: body.code,
 				roleName: body.roleName,
 				maxUses: body.maxUses,
 				expiresInDays: body.expiresInDays,
 				createdBy: user.id,
+				actorRoleName: roleName,
 			});
 			return {
 				message: "Invitation code created successfully.",
@@ -74,6 +75,7 @@ export const invitationAdminHandler = new Elysia({ prefix: "/admin/invitations" 
 				401: ErrorResponseSchema,
 				403: ErrorResponseSchema,
 				404: ErrorResponseSchema,
+				409: ErrorResponseSchema,
 			},
 		}
 	)

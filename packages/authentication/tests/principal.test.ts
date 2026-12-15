@@ -18,9 +18,23 @@ describe("Principal", () => {
 		expect(principal.type).toBe("user");
 		expect(principal.auditUserId).toBe("user-123");
 		expect(principal.roles).toContain("admin");
+		expect(principal.roles).toContain("editor");
+		expect(principal.roles).not.toContain("OWNER");
 		expect(principal.permissions).toContain("catalog:song:edit");
 		expect(isUserPrincipal(principal)).toBe(true);
 		expect(isServicePrincipal(principal)).toBe(false);
+	});
+
+	it("inherits admin and editor roles for OWNER without escalating admin to OWNER", () => {
+		const owner = createUserPrincipal({ userId: "owner-1", roles: ["OWNER"] });
+		expect(owner.roles).toContain("OWNER");
+		expect(owner.roles).toContain("admin");
+		expect(owner.roles).toContain("editor");
+
+		const admin = createUserPrincipal({ userId: "admin-1", roles: ["admin"] });
+		expect(admin.roles).toContain("admin");
+		expect(admin.roles).toContain("editor");
+		expect(admin.roles).not.toContain("OWNER");
 	});
 
 	it("creates a service principal with audit user", () => {

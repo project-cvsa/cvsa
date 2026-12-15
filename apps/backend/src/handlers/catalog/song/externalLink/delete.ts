@@ -12,10 +12,11 @@ export const songExternalLinkDeleteHandler = new Elysia({
 	.use(authMiddleware)
 	.delete(
 		"/song/:id/external-link/:linkId",
-		async ({ params, user, roleName, set }) => {
+		async ({ params, user, roleName, permissions, set }) => {
 			const principal = createUserPrincipal({
 				userId: user.id,
 				roles: roleName ? [roleName] : [],
+				permissions,
 			});
 			await traceTask("songExternalLinkWriter.delete", async () => {
 				return await songExternalLinkWriter.delete(principal, params.id, params.linkId);

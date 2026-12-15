@@ -35,6 +35,17 @@ describe("parseTokenFromCookie", () => {
 		expect(parseTokenFromCookie(`${SESSION_COOKIE_NAME}=${token}`)).toBe(token);
 	});
 
+	it("ignores malformed percent-encoding instead of throwing URIError", () => {
+		expect(parseTokenFromCookie(`${SESSION_COOKIE_NAME}=%E0%A4%A`)).toBeNull();
+		expect(parseTokenFromCookie(`${SESSION_COOKIE_NAME}=%ZZ`)).toBeNull();
+		const validToken = "valid_token_123";
+		expect(
+			parseTokenFromCookie(
+				`${SESSION_COOKIE_NAME}=%E0%A4%A; ${SESSION_COOKIE_NAME}=${validToken}`
+			)
+		).toBe(validToken);
+	});
+
 	it("works with parseTokenFromHeaders with Headers or record", () => {
 		const token = "c63714a09f1baad076e81ba611a7784c2d762bacf693711ce90610f517d22c66";
 		const headers = new Headers();

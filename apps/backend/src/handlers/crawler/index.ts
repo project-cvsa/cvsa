@@ -19,6 +19,8 @@ import {
 	BilibiliVideoMetadataDtoSchema,
 	BilibiliVideoRelationDtoSchema,
 	ClassifierHealthDtoSchema,
+	CrawlerAdapterIdParamsSchema,
+	CrawlerIdentifierParamsSchema,
 	CrawlerOverviewStatsSchema,
 	CrawlerQueueJobDetailSchema,
 	CrawlerQueueJobsQuerySchema,
@@ -93,7 +95,29 @@ import {
 	type VideoTrackingDto,
 } from "@cvsa/contracts";
 import { adminAuthMiddleware, crawlerAdminAuthMiddleware } from "@/middlewares";
-import { callCrawlerApi, callCrawlerRaw, type CrawlerQuery } from "./client";
+import { callCrawlerApi, callCrawlerRaw } from "./client";
+
+function buildStreamResponseHeaders(
+	setHeaders: Record<string, string | number | string[] | undefined>,
+	upstream: Response
+): Headers {
+	const headers = new Headers();
+	for (const [key, value] of Object.entries(setHeaders)) {
+		if (value === undefined) continue;
+		if (Array.isArray(value)) {
+			for (const entry of value) {
+				headers.append(key, entry);
+			}
+		} else {
+			headers.set(key, String(value));
+		}
+	}
+	const contentType = upstream.headers.get("content-type");
+	if (contentType) headers.set("content-type", contentType);
+	const disposition = upstream.headers.get("content-disposition");
+	if (disposition) headers.set("content-disposition", disposition);
+	return headers;
+}
 
 const crawlerEditorRoutes = new Elysia()
 	.use(adminAuthMiddleware)
@@ -199,9 +223,12 @@ const crawlerEditorRoutes = new Elysia()
 	.get(
 		"/tracking/:aid",
 		async ({ params }): Promise<VideoTrackingDto> => {
-			return callCrawlerApi<VideoTrackingDto>(`/tracking/videos/${params.aid}`);
+			return callCrawlerApi<VideoTrackingDto>(
+				`/tracking/videos/${encodeURIComponent(params.aid)}`
+			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			response: {
 				200: VideoTrackingDtoSchema,
 			},
@@ -211,7 +238,7 @@ const crawlerEditorRoutes = new Elysia()
 		"/tracking/videos/:aid/snapshots",
 		async ({ params, query }): Promise<VideoSnapshotListResponse> => {
 			return callCrawlerApi<VideoSnapshotListResponse>(
-				`/tracking/videos/${params.aid}/snapshots`,
+				`/tracking/videos/${encodeURIComponent(params.aid)}/snapshots`,
 				"GET",
 				undefined,
 				query
@@ -228,9 +255,12 @@ const crawlerEditorRoutes = new Elysia()
 	.get(
 		"/relations/:aid",
 		async ({ params }): Promise<BilibiliVideoRelationDto[]> => {
-			return callCrawlerApi<BilibiliVideoRelationDto[]>(`/discovery/relations/${params.aid}`);
+			return callCrawlerApi<BilibiliVideoRelationDto[]>(
+				`/discovery/relations/${encodeURIComponent(params.aid)}`
+			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			response: {
 				200: BilibiliVideoRelationDtoSchema.array(),
 			},
@@ -240,10 +270,11 @@ const crawlerEditorRoutes = new Elysia()
 		"/graph/:identifier",
 		async ({ params }): Promise<RecommendationGraphResponse> => {
 			return callCrawlerApi<RecommendationGraphResponse>(
-				`/discovery/graph/${params.identifier}`
+				`/discovery/graph/${encodeURIComponent(params.identifier)}`
 			);
 		},
 		{
+			params: CrawlerIdentifierParamsSchema,
 			response: {
 				200: RecommendationGraphResponseSchema,
 			},
@@ -253,13 +284,14 @@ const crawlerEditorRoutes = new Elysia()
 		"/metadata/:aid/history",
 		async ({ params, query }): Promise<VideoMetadataHistoryListResponse> => {
 			return callCrawlerApi<VideoMetadataHistoryListResponse>(
-				`/discovery/metadata/${params.aid}/history`,
+				`/discovery/metadata/${encodeURIComponent(params.aid)}/history`,
 				"GET",
 				undefined,
 				query
 			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			query: VideoMetadataHistoryListQuerySchema,
 			response: {
 				200: VideoMetadataHistoryListResponseSchema,
@@ -269,9 +301,12 @@ const crawlerEditorRoutes = new Elysia()
 	.get(
 		"/metadata/:aid",
 		async ({ params }): Promise<BilibiliVideoMetadataDto> => {
-			return callCrawlerApi<BilibiliVideoMetadataDto>(`/discovery/metadata/${params.aid}`);
+			return callCrawlerApi<BilibiliVideoMetadataDto>(
+				`/discovery/metadata/${encodeURIComponent(params.aid)}`
+			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			response: {
 				200: BilibiliVideoMetadataDtoSchema,
 			},
@@ -309,7 +344,7 @@ const crawlerEditorRoutes = new Elysia()
 		"/discovery/samples/:aid/label",
 		async ({ params, body, user }): Promise<DiscoverySampleItem> => {
 			return callCrawlerApi<DiscoverySampleItem>(
-				`/discovery/samples/${params.aid}/label`,
+				`/discovery/samples/${encodeURIComponent(params.aid)}/label`,
 				"POST",
 				body,
 				undefined,
@@ -317,6 +352,7 @@ const crawlerEditorRoutes = new Elysia()
 			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			body: LabelDiscoverySampleRequestSchema,
 			response: {
 				200: DiscoverySampleItemSchema,
@@ -327,11 +363,12 @@ const crawlerEditorRoutes = new Elysia()
 		"/discovery/samples/:aid/annotations",
 		async ({ params }): Promise<VideoAnnotationDto[]> => {
 			return callCrawlerApi<VideoAnnotationDto[]>(
-				`/discovery/samples/${params.aid}/annotations`,
+				`/discovery/samples/${encodeURIComponent(params.aid)}/annotations`,
 				"GET"
 			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			response: {
 				200: VideoAnnotationDtoSchema.array(),
 			},
@@ -341,7 +378,7 @@ const crawlerEditorRoutes = new Elysia()
 		"/discovery/samples/:aid/annotations",
 		async ({ params, body, user }): Promise<VideoAnnotationDto> => {
 			return callCrawlerApi<VideoAnnotationDto>(
-				`/discovery/samples/${params.aid}/annotations`,
+				`/discovery/samples/${encodeURIComponent(params.aid)}/annotations`,
 				"POST",
 				body,
 				undefined,
@@ -349,6 +386,7 @@ const crawlerEditorRoutes = new Elysia()
 			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			body: SubmitAnnotationRequestSchema,
 			response: {
 				200: VideoAnnotationDtoSchema,
@@ -359,7 +397,7 @@ const crawlerEditorRoutes = new Elysia()
 		"/discovery/samples/:aid/curate",
 		async ({ params, body, user }): Promise<VideoCurationDto> => {
 			return callCrawlerApi<VideoCurationDto>(
-				`/discovery/samples/${params.aid}/curate`,
+				`/discovery/samples/${encodeURIComponent(params.aid)}/curate`,
 				"POST",
 				body,
 				undefined,
@@ -367,6 +405,7 @@ const crawlerEditorRoutes = new Elysia()
 			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			body: SubmitCurationRequestSchema,
 			response: {
 				200: VideoCurationDtoSchema,
@@ -392,15 +431,15 @@ const crawlerEditorRoutes = new Elysia()
 	.get(
 		"/discovery/samples/dataset/export",
 		async ({ query, set }) => {
-			const upstream = await callCrawlerRaw(
-				"/discovery/samples/dataset/export",
-				query as unknown as CrawlerQuery
-			);
-			const contentType = upstream.headers.get("content-type");
-			if (contentType) set.headers["content-type"] = contentType;
-			const disposition = upstream.headers.get("content-disposition");
-			if (disposition) set.headers["content-disposition"] = disposition;
-			return upstream.text();
+			const upstream = await callCrawlerRaw("/discovery/samples/dataset/export", {
+				format: query.format,
+				minProbability: query.minProbability,
+				status: query.status,
+			});
+			return new Response(upstream.body, {
+				status: upstream.status,
+				headers: buildStreamResponseHeaders(set.headers, upstream),
+			});
 		},
 		{
 			query: DatasetExportQuerySchema,
@@ -413,7 +452,7 @@ const crawlerOperatorRoutes = new Elysia()
 		"/milestones/videos/:aid",
 		({ params }) =>
 			callCrawlerApi<z.infer<typeof MilestoneListResponseSchema>>(
-				`/milestones/videos/${params.aid}`
+				`/milestones/videos/${encodeURIComponent(params.aid)}`
 			),
 		{ params: MilestoneAidParamsSchema, response: { 200: MilestoneListResponseSchema } }
 	)
@@ -518,11 +557,12 @@ const crawlerOperatorRoutes = new Elysia()
 		"/network/adapters/:id/test",
 		async ({ params }): Promise<TestNetworkAdapterResponse> => {
 			return callCrawlerApi<TestNetworkAdapterResponse>(
-				`/network-runtime/adapters/${params.id}/test`,
+				`/network-runtime/adapters/${encodeURIComponent(params.id)}/test`,
 				"POST"
 			);
 		},
 		{
+			params: CrawlerAdapterIdParamsSchema,
 			response: {
 				200: TestNetworkAdapterResponseSchema,
 			},
@@ -567,9 +607,13 @@ const crawlerOperatorRoutes = new Elysia()
 	.post(
 		"/detail/:aid",
 		async ({ params }): Promise<ActionQueuedResponse> => {
-			return callCrawlerApi<ActionQueuedResponse>(`/discovery/detail/${params.aid}`, "POST");
+			return callCrawlerApi<ActionQueuedResponse>(
+				`/discovery/detail/${encodeURIComponent(params.aid)}`,
+				"POST"
+			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			response: {
 				200: ActionQueuedResponseSchema,
 			},
@@ -578,9 +622,13 @@ const crawlerOperatorRoutes = new Elysia()
 	.post(
 		"/active/:aid",
 		async ({ params }): Promise<ActionQueuedResponse> => {
-			return callCrawlerApi<ActionQueuedResponse>(`/discovery/active/${params.aid}`, "POST");
+			return callCrawlerApi<ActionQueuedResponse>(
+				`/discovery/active/${encodeURIComponent(params.aid)}`,
+				"POST"
+			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			response: {
 				200: ActionQueuedResponseSchema,
 			},
@@ -590,11 +638,12 @@ const crawlerOperatorRoutes = new Elysia()
 		"/recommendations/:aid",
 		async ({ params }): Promise<ProcessRecommendationsResponse> => {
 			return callCrawlerApi<ProcessRecommendationsResponse>(
-				`/discovery/recommendations/${params.aid}`,
+				`/discovery/recommendations/${encodeURIComponent(params.aid)}`,
 				"POST"
 			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			response: {
 				200: ProcessRecommendationsResponseSchema,
 			},
@@ -604,11 +653,12 @@ const crawlerOperatorRoutes = new Elysia()
 		"/tracking/:aid",
 		async ({ params }): Promise<DeleteTrackingVideoResponse> => {
 			return callCrawlerApi<DeleteTrackingVideoResponse>(
-				`/tracking/videos/${params.aid}`,
+				`/tracking/videos/${encodeURIComponent(params.aid)}`,
 				"DELETE"
 			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			response: {
 				200: DeleteTrackingVideoResponseSchema,
 			},
@@ -642,7 +692,7 @@ const crawlerOperatorRoutes = new Elysia()
 		"/tracking/videos/:aid/snapshots",
 		({ params, query }): Promise<ActionQueuedResponse> =>
 			callCrawlerApi<ActionQueuedResponse>(
-				`/tracking/videos/${params.aid}/snapshots`,
+				`/tracking/videos/${encodeURIComponent(params.aid)}/snapshots`,
 				"POST",
 				undefined,
 				query
@@ -657,12 +707,13 @@ const crawlerOperatorRoutes = new Elysia()
 		"/tracking/videos/:aid/promote",
 		async ({ params, body }): Promise<VideoTrackingDto> => {
 			return callCrawlerApi<VideoTrackingDto>(
-				`/tracking/videos/${params.aid}/promote`,
+				`/tracking/videos/${encodeURIComponent(params.aid)}/promote`,
 				"POST",
 				body
 			);
 		},
 		{
+			params: TrackingAidParamsSchema,
 			body: PromoteTrackingVideoRequestSchema,
 			response: {
 				200: VideoTrackingDtoSchema,
@@ -673,7 +724,7 @@ const crawlerOperatorRoutes = new Elysia()
 		"/metadata/:aid/refreshes",
 		({ params }): Promise<ActionQueuedResponse> =>
 			callCrawlerApi<ActionQueuedResponse>(
-				`/discovery/metadata/${params.aid}/refresh`,
+				`/discovery/metadata/${encodeURIComponent(params.aid)}/refresh`,
 				"POST"
 			),
 		{ params: TrackingAidParamsSchema, response: { 200: ActionQueuedResponseSchema } }

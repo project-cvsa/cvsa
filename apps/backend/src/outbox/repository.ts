@@ -6,10 +6,10 @@ import {
 	serializeResult,
 	toInstant,
 } from "@cvsa/db";
-import { and, asc, eq, isNull, lte, or } from "drizzle-orm";
+import { and, asc, eq, isNull, lt, lte, ne, or } from "drizzle-orm";
 import type { CreateOutboxEntryDto, OutboxEntryDto, PendingOutboxQueryDto } from "./dto";
 import type { IOutboxRepository } from "./repository.interface";
-import { OutboxNotFoundError } from "./service";
+import { OUTBOX_MAX_RETRIES, OutboxNotFoundError } from "./service";
 
 export class OutboxRepository implements IOutboxRepository {
 	constructor(private readonly db: DatabaseClient) {}
@@ -36,13 +36,16 @@ export class OutboxRepository implements IOutboxRepository {
 			.select()
 			.from(outbox)
 			.where(
-				or(
-					and(
-						eq(outbox.status, "PENDING"),
-						or(isNull(outbox.nextRetryAt), lte(outbox.nextRetryAt, now))
-					),
-					and(eq(outbox.status, "FAILED"), lte(outbox.nextRetryAt, now)),
-					and(eq(outbox.status, "PROCESSING"), lte(outbox.nextRetryAt, now))
+				and(
+					lt(outbox.retryCount, OUTBOX_MAX_RETRIES),
+					or(
+						and(
+							eq(outbox.status, "PENDING"),
+							or(isNull(outbox.nextRetryAt), lte(outbox.nextRetryAt, now))
+						),
+						and(eq(outbox.status, "FAILED"), lte(outbox.nextRetryAt, now)),
+						and(eq(outbox.status, "PROCESSING"), lte(outbox.nextRetryAt, now))
+					)
 				)
 			)
 			.orderBy(asc(outbox.createdAt))
@@ -52,14 +55,26 @@ export class OutboxRepository implements IOutboxRepository {
 
 	async markProcessing(id: number, tx?: TxClient): Promise<OutboxEntryDto> {
 		const client = tx ?? this.db;
-		const leaseUntil = Temporal.Now.instant().add({ minutes: 5 });
+		const now = Temporal.Now.instant();
+		const leaseUntil = now.add({ minutes: 5 });
 		const [row] = await client
 			.update(outbox)
 			.set({
 				status: "PROCESSING",
 				nextRetryAt: leaseUntil,
 			})
-			.where(eq(outbox.id, id))
+			.where(
+				and(
+					eq(outbox.id, id),
+					ne(outbox.status, "PROCESSED"),
+					lt(outbox.retryCount, OUTBOX_MAX_RETRIES),
+					or(
+						ne(outbox.status, "PROCESSING"),
+						isNull(outbox.nextRetryAt),
+						lte(outbox.nextRetryAt, now)
+					)
+				)
+			)
 			.returning();
 		if (!row) {
 			throw new OutboxNotFoundError(id);
@@ -110,7 +125,7 @@ export class OutboxRepository implements IOutboxRepository {
 	async markFailed(
 		id: number,
 		lastError: string,
-		nextRetryAt: Date,
+		nextRetryAt?: Date | null,
 		tx?: TxClient
 	): Promise<OutboxEntryDto> {
 		const client = tx ?? this.db;
@@ -123,7 +138,7 @@ export class OutboxRepository implements IOutboxRepository {
 			.set({
 				status: "FAILED",
 				lastError,
-				nextRetryAt: toInstant(nextRetryAt),
+				nextRetryAt: nextRetryAt ? toInstant(nextRetryAt) : null,
 				retryCount: (existing.retryCount ?? 0) + 1,
 			})
 			.where(eq(outbox.id, id))

@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { db, outbox, Temporal } from "@cvsa/db";
 import { eq, inArray } from "drizzle-orm";
+import type { Job } from "bullmq";
 import { OutboxRepository } from "../src/outbox/repository";
-import { OutboxService } from "../src/outbox/service";
+import { OutboxNotFoundError, OutboxService } from "../src/outbox/service";
+import { createOutboxProcessor } from "../src/outbox/processor";
+import type { OutboxEntryDto } from "../src/outbox/dto";
 
 describe("Outbox Module Tests", () => {
 	const repository = new OutboxRepository(db);
@@ -103,7 +106,7 @@ describe("Outbox Module Tests", () => {
 		createdIds.push(notDue.id);
 		await repository.recordFailure(notDue.id, "later error", 1, future);
 
-		const pending = await repository.findPending({ limit: 50 });
+		const pending = await repository.findPending({ limit: 1000 });
 		const pendingIds = pending.map((e) => e.id);
 		expect(pendingIds).toContain(due.id);
 		expect(pendingIds).not.toContain(notDue.id);
@@ -177,6 +180,178 @@ describe("Outbox Module Tests", () => {
 		expect(stored.status).toBe("FAILED");
 		expect(stored.retryCount).toBe(5);
 		expect(stored.lastError).toBe("Final failure 5");
+		expect(stored.nextRetryAt).toBeNull();
+
+		// Exhausted FAILED rows must not be re-polled even if nextRetryAt is in the past
+		await db
+			.update(outbox)
+			.set({ nextRetryAt: Temporal.Instant.fromEpochMilliseconds(Date.now() - 60_000) })
+			.where(eq(outbox.id, entry.id));
+		const pendingAfterFailure = await repository.findPending({ limit: 1000 });
+		expect(pendingAfterFailure.map((e) => e.id)).not.toContain(entry.id);
+	});
+
+	test("markProcessing never re-opens an already PROCESSED entry", async () => {
+		const entry = await repository.create({
+			aggregateType: "song",
+			aggregateId: 8001,
+			eventType: "song.updated",
+		});
+		createdIds.push(entry.id);
+
+		await repository.markProcessing(entry.id);
+		await repository.markProcessed(entry.id);
+
+		await expect(repository.markProcessing(entry.id)).rejects.toBeInstanceOf(
+			OutboxNotFoundError
+		);
+
+		let invoked = false;
+		const fakeQueue = { add: async () => {} };
+		const service = new OutboxService(
+			repository,
+			fakeQueue as unknown as ConstructorParameters<typeof OutboxService>[1]
+		);
+		await service.processEntry(entry.id, async () => {
+			invoked = true;
+		});
+		expect(invoked).toBe(false);
+
+		const [stored] = await db.select().from(outbox).where(eq(outbox.id, entry.id));
+		expect(stored?.status).toBe("PROCESSED");
+	});
+
+	test("recoverStaleEntries deduplicates BullMQ jobId strictly by outbox-<id>", async () => {
+		const entry = await repository.create({
+			aggregateType: "artist",
+			aggregateId: 8002,
+			eventType: "artist.created",
+		});
+		createdIds.push(entry.id);
+
+		const addedJobIds: string[] = [];
+		const fakeQueue = {
+			add: async (_name: string, data: OutboxEntryDto, opts?: { jobId?: string }) => {
+				if (data.id === entry.id && opts?.jobId) {
+					addedJobIds.push(opts.jobId);
+				}
+			},
+		};
+		const service = new OutboxService(
+			repository,
+			fakeQueue as unknown as ConstructorParameters<typeof OutboxService>[1]
+		);
+
+		await service.recoverStaleEntries(1000);
+		await service.recoverStaleEntries(1000);
+
+		expect(addedJobIds).toEqual([`outbox-${entry.id}`, `outbox-${entry.id}`]);
+	});
+
+	test("markProcessing refuses to steal an active unexpired PROCESSING lease and reclaims expired ones", async () => {
+		const entry = await repository.create({
+			aggregateType: "song",
+			aggregateId: 8003,
+			eventType: "song.updated",
+		});
+		createdIds.push(entry.id);
+
+		await repository.markProcessing(entry.id);
+		await expect(repository.markProcessing(entry.id)).rejects.toBeInstanceOf(
+			OutboxNotFoundError
+		);
+
+		// Expire the lease and verify it can be reclaimed cleanly
+		await db
+			.update(outbox)
+			.set({ nextRetryAt: Temporal.Instant.fromEpochMilliseconds(Date.now() - 10_000) })
+			.where(eq(outbox.id, entry.id));
+		const reclaimed = await repository.markProcessing(entry.id);
+		expect(reclaimed.status).toBe("PROCESSING");
+	});
+
+	test("recoverStaleEntries removes stranded failed BullMQ jobs before re-enqueueing", async () => {
+		const entry = await repository.create({
+			aggregateType: "artist",
+			aggregateId: 8004,
+			eventType: "artist.updated",
+		});
+		createdIds.push(entry.id);
+
+		const removedJobIds: string[] = [];
+		const addedJobIds: string[] = [];
+		const targetJobId = `outbox-${entry.id}`;
+		const fakeQueue = {
+			getJob: async (jobId: string) => {
+				if (jobId !== targetJobId) return undefined;
+				return {
+					isFailed: async () => true,
+					remove: async () => {
+						removedJobIds.push(jobId);
+					},
+				};
+			},
+			add: async (_name: string, data: OutboxEntryDto, opts?: { jobId?: string }) => {
+				if (data.id === entry.id && opts?.jobId) {
+					addedJobIds.push(opts.jobId);
+				}
+			},
+		};
+		const service = new OutboxService(
+			repository,
+			fakeQueue as unknown as ConstructorParameters<typeof OutboxService>[1]
+		);
+
+		await service.recoverStaleEntries(1000);
+
+		expect(removedJobIds).toEqual([targetJobId]);
+		expect(addedJobIds).toEqual([targetJobId]);
+	});
+
+	test("createOutboxProcessor dispatches canonical song, artist, singer, artistRole and ignores engine", async () => {
+		const synced: Array<{ type: string; id: number }> = [];
+		const fakeQueue = { add: async () => {} };
+		const service = new OutboxService(
+			repository,
+			fakeQueue as unknown as ConstructorParameters<typeof OutboxService>[1]
+		);
+
+		const processor = createOutboxProcessor({
+			outboxService: service,
+			searchServices: {
+				song: { sync: async (id) => void synced.push({ type: "song", id }) },
+				artist: { sync: async (id) => void synced.push({ type: "artist", id }) },
+				singer: { sync: async (id) => void synced.push({ type: "singer", id }) },
+				artistRole: { sync: async (id) => void synced.push({ type: "artistRole", id }) },
+			},
+		});
+
+		for (const [aggregateType, aggregateId] of [
+			["song", 9001],
+			["artist", 9002],
+			["singer", 9003],
+			["artistRole", 9004],
+			["engine", 9005],
+		] as const) {
+			const entry = await repository.create({
+				aggregateType,
+				aggregateId,
+				eventType: `${aggregateType}.created`,
+			});
+			createdIds.push(entry.id);
+
+			await processor({ data: entry } as unknown as Job<OutboxEntryDto>);
+
+			const [stored] = await db.select().from(outbox).where(eq(outbox.id, entry.id));
+			expect(stored?.status).toBe("PROCESSED");
+		}
+
+		expect(synced).toEqual([
+			{ type: "song", id: 9001 },
+			{ type: "artist", id: 9002 },
+			{ type: "singer", id: 9003 },
+			{ type: "artistRole", id: 9004 },
+		]);
 	});
 
 	test("cleanup created rows", async () => {

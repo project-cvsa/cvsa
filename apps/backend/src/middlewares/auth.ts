@@ -15,6 +15,7 @@ export const authMiddleware = new Elysia({ name: "authMiddleware" }).derive(
 			session: authContext.session,
 			user: authContext.user,
 			roleName: authContext.roleName,
+			permissions: authContext.permissions,
 		};
 	}
 );

@@ -619,6 +619,18 @@ export const TrackingAidParamsSchema = z.object({
 		),
 });
 
+export const CrawlerIdentifierParamsSchema = z.object({
+	identifier: z
+		.string()
+		.min(1)
+		.max(32)
+		.regex(/^(?:(?:av)?[1-9]\d{0,18}|BV[0-9A-Za-z]{10})$/i),
+});
+
+export const CrawlerAdapterIdParamsSchema = z.object({
+	id: AdapterIdSchema,
+});
+
 /** Returned by control-plane actions that enqueue background work for a video. */
 export const ActionQueuedResponseSchema = z.object({
 	queued: z.boolean(),
@@ -987,7 +999,11 @@ export const CrawlerQueueNameSchema = z.enum(["tracking", "discovery"]);
 export type CrawlerQueueName = z.infer<typeof CrawlerQueueNameSchema>;
 export const CrawlerQueueJobParamsSchema = z.object({
 	queue: CrawlerQueueNameSchema,
-	id: z.string().min(1).max(256),
+	id: z
+		.string()
+		.min(1)
+		.max(256)
+		.regex(/^[a-zA-Z0-9:_-]+$/, "Invalid job identifier"),
 });
 export const CrawlerJobActionResponseSchema = z.object({ ok: z.literal(true) });
 

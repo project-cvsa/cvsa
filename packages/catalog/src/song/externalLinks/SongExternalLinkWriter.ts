@@ -13,6 +13,7 @@ import type { Principal } from "@cvsa/authentication";
 import { AppError } from "@cvsa/contracts";
 import type { ICatalogCache } from "../../cache";
 import { recordOutboxEvent } from "../../outbox";
+import { withPgErrorMapping } from "../../pgErrors";
 import { assertCanManageExternalLinks } from "../songPolicy";
 import type {
 	SongExternalLinkCreateInput,
@@ -31,8 +32,8 @@ export class SongExternalLinkWriter {
 		songId: SongId,
 		input: SongExternalLinkCreateInput
 	): Promise<SongExternalLink> {
-		const link = await this.db.transaction((tx) =>
-			this.createInTransaction(tx, actor, songId, input)
+		const link = await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.createInTransaction(tx, actor, songId, input))
 		);
 		await this.invalidateCache(songId);
 		return link;
@@ -44,15 +45,19 @@ export class SongExternalLinkWriter {
 		linkId: number,
 		input: SongExternalLinkUpdateInput
 	): Promise<SongExternalLink> {
-		const link = await this.db.transaction((tx) =>
-			this.updateInTransaction(tx, actor, songId, linkId, input)
+		const { record, changed } = await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.updateInTransaction(tx, actor, songId, linkId, input))
 		);
-		await this.invalidateCache(songId);
-		return link;
+		if (changed) {
+			await this.invalidateCache(songId);
+		}
+		return record;
 	}
 
 	async delete(actor: Principal, songId: SongId, linkId: number): Promise<void> {
-		await this.db.transaction((tx) => this.deleteInTransaction(tx, actor, songId, linkId));
+		await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.deleteInTransaction(tx, actor, songId, linkId))
+		);
 		await this.invalidateCache(songId);
 	}
 
@@ -81,10 +86,10 @@ export class SongExternalLinkWriter {
 			.insert(songExternalLink)
 			.values({
 				songId,
-				label: input.label,
+				label: input.label ?? null,
 				url: input.url,
-				platform: input.platform ?? undefined,
-				platformId: input.platformId,
+				platform: input.platform ?? null,
+				platformId: input.platformId ?? null,
 			})
 			.returning();
 		if (!created) throw new Error("Failed to insert external link");
@@ -113,7 +118,7 @@ export class SongExternalLinkWriter {
 		songId: SongId,
 		linkId: number,
 		input: SongExternalLinkUpdateInput
-	): Promise<SongExternalLink> {
+	): Promise<{ record: SongExternalLink; changed: boolean }> {
 		const songRow = await this.requireSong(tx, songId);
 		assertCanManageExternalLinks(actor, songRow);
 
@@ -132,14 +137,24 @@ export class SongExternalLinkWriter {
 			throw new AppError("error.externalLink.notfound", "NOT_FOUND", 404);
 		}
 
+		const updateData: {
+			label?: string | null;
+			url?: string;
+			platform?: SongExternalLinkUpdateInput["platform"];
+			platformId?: string | null;
+		} = {};
+		if (input.label !== undefined) updateData.label = input.label;
+		if (input.url !== undefined) updateData.url = input.url;
+		if (input.platform !== undefined) updateData.platform = input.platform;
+		if (input.platformId !== undefined) updateData.platformId = input.platformId;
+
+		if (Object.keys(updateData).length === 0) {
+			return { record: existing, changed: false };
+		}
+
 		const [updated] = await tx
 			.update(songExternalLink)
-			.set({
-				label: input.label,
-				url: input.url,
-				platform: input.platform ?? undefined,
-				platformId: input.platformId,
-			})
+			.set(updateData)
 			.where(eq(songExternalLink.id, linkId))
 			.returning();
 		if (!updated) {
@@ -162,7 +177,7 @@ export class SongExternalLinkWriter {
 			payload: { songId, linkId },
 		});
 
-		return updated;
+		return { record: updated, changed: true };
 	}
 
 	private async deleteInTransaction(

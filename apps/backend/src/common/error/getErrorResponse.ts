@@ -6,9 +6,10 @@ export const getErrorResponse = <T>(
 	statusFunc: (code: number, response: ErrorResponseDto) => T,
 	statusCode: number,
 	locale: string | undefined,
-	data: ErrorResponseDto
+	data: ErrorResponseDto,
+	explicitTraceId?: string
 ): T => {
-	const traceId = getTraceId();
+	const traceId = explicitTraceId ?? getTraceId();
 	const { message } = data;
 	const translatedMessages = message ? i18nRuntime.tAll(message) : undefined;
 	const translatedMessage = message ? i18nRuntime.getT({ locale })(message) : undefined;

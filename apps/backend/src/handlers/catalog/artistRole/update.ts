@@ -15,10 +15,11 @@ export const artistRoleUpdateHandler = new Elysia({ name: "artistRoleUpdateHandl
 	.use(authMiddleware)
 	.patch(
 		"/artist-role/:id",
-		async ({ params, body, status, user, roleName }) => {
+		async ({ params, body, status, user, roleName, permissions }) => {
 			const actor = createUserPrincipal({
 				userId: user.id,
 				roles: roleName ? [roleName] : [],
+				permissions,
 			});
 			const role = await traceTask("artistRoleWriter.update", async () => {
 				const row = await artistRoleWriter.update(actor, params.id, body);

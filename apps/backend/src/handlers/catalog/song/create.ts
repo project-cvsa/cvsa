@@ -8,10 +8,11 @@ import { traceTask } from "@/common/trace";
 
 export const songCreateHandler = new Elysia({ name: "songCreateHandler" }).use(authMiddleware).post(
 	"/song",
-	async ({ body, user, roleName, status }) => {
+	async ({ body, user, roleName, permissions, status }) => {
 		const principal = createUserPrincipal({
 			userId: user.id,
 			roles: roleName ? [roleName] : [],
+			permissions,
 		});
 		const song = await traceTask("songWriter.create", async () => {
 			const created = await songWriter.create(principal, body);

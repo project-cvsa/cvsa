@@ -63,7 +63,13 @@ export const MilestoneQueuedResponseSchema = z.object({
 	queued: z.literal(true),
 	jobId: z.string(),
 });
-export const MilestoneRecoveryParamsSchema = z.object({ id: z.string().min(1) });
+export const MilestoneRecoveryParamsSchema = z.object({
+	id: z
+		.string()
+		.min(1)
+		.max(256)
+		.regex(/^[a-zA-Z0-9:_-]+$/, "Invalid recovery identifier"),
+});
 export const MilestoneRecoveryStatusSchema = z.object({
 	id: z.string(),
 	state: z.string(),

@@ -1,126 +1,212 @@
 import { Elysia, ElysiaCustomStatusResponse } from "elysia";
-import { AppError, type ErrorResponseDto } from "@cvsa/contracts";
+import { AppError, ErrorCodeEnum, type ErrorCode, type ErrorResponseDto } from "@cvsa/contracts";
+import { extractPgErrorCode } from "@cvsa/db";
+import { env } from "@cvsa/env";
 import { appLogger, pinoLogger } from "@cvsa/logger";
 import { getErrorResponse } from "@/common/error";
-import { getTraceId } from "@/common/trace";
-import { i18nMiddleware } from "@/middlewares";
+import { getRequestMeta, initRequestMeta } from "@/common/requestContext";
+import { resolveLocaleFromRequest } from "@/middlewares/i18n";
 import { ip } from "elysia-ip";
 import { formatGinLog, getLogLevelForRequest } from "@common/log";
 
-interface ErrorStoreData {
+function toValidErrorCode(rawCode: string, statusCode: number): ErrorCode {
+	const parsed = ErrorCodeEnum.safeParse(rawCode);
+	if (parsed.success) {
+		return parsed.data;
+	}
+	return statusCode >= 500 ? "INTERNAL_SERVER_ERROR" : "VALIDATION_ERROR";
+}
+
+function mapCustomStatusResponse(error: ElysiaCustomStatusResponse<number, unknown>): {
 	status: number;
-	request: Request;
 	data: ErrorResponseDto;
-	locale?: string;
-	rawError?: unknown;
 	known: boolean;
+} {
+	const status = typeof error.code === "number" ? error.code : 500;
+	const rawMessage = typeof error.response === "string" ? error.response : undefined;
+
+	if (
+		typeof error.response === "object" &&
+		error.response !== null &&
+		"code" in error.response &&
+		typeof error.response.code === "string"
+	) {
+		const parsedCode = ErrorCodeEnum.safeParse(error.response.code);
+		if (parsedCode.success) {
+			const msg =
+				"message" in error.response && typeof error.response.message === "string"
+					? error.response.message
+					: undefined;
+			return {
+				status,
+				data: {
+					code: parsedCode.data,
+					message: msg,
+				},
+				known: status < 500,
+			};
+		}
+	}
+
+	switch (status) {
+		case 401:
+			return {
+				status,
+				data: { code: "UNAUTHORIZED", message: rawMessage ?? "error.unauthorized" },
+				known: true,
+			};
+		case 403:
+			return {
+				status,
+				data: { code: "FORBIDDEN", message: rawMessage ?? "error.forbidden" },
+				known: true,
+			};
+		case 404:
+			return {
+				status,
+				data: { code: "NOT_FOUND", message: rawMessage ?? "error.not-found" },
+				known: true,
+			};
+		case 409:
+			return {
+				status,
+				data: { code: "ENTITY_CONFLICT", message: rawMessage ?? "error.validation" },
+				known: true,
+			};
+		case 429:
+			return {
+				status,
+				data: {
+					code: "RATE_LIMIT_ERROR",
+					message: rawMessage ?? "Request rate limit exceeded",
+				},
+				known: true,
+			};
+		case 400:
+		case 422:
+			return {
+				status,
+				data: { code: "VALIDATION_ERROR", message: rawMessage ?? "error.validation" },
+				known: true,
+			};
+		default:
+			return {
+				status,
+				data: {
+					code: status >= 500 ? "INTERNAL_SERVER_ERROR" : "VALIDATION_ERROR",
+					message: rawMessage ?? (status >= 500 ? "error.internal" : "error.validation"),
+				},
+				known: status < 500,
+			};
+	}
 }
 
-type ErrorStore = Record<string, ErrorStoreData>;
-
-/**
- * The trace id normally comes from the active OpenTelemetry span. When tracing
- * is unavailable (no span, exporter disabled, test harness) a request-scoped id
- * is generated so error reporting, logging and the `X-Trace-ID` header still
- * line up instead of collapsing to an empty key.
- */
-function resolveTraceId(store: { traceId?: string }): string {
-	const active = getTraceId();
-	if (active) {
-		return active;
-	}
-	if (!store.traceId) {
-		store.traceId = crypto.randomUUID().replaceAll("-", "");
-	}
-	return store.traceId;
-}
-
-export const errorHandler = new Elysia()
+export const errorHandler = new Elysia({ name: "errorHandler" })
 	.error({
 		AppError,
 	})
-	.state("error", {} as ErrorStore)
-	.state("startTime", {} as Record<string, number>)
-	.state("traceId", undefined as string | undefined)
 	.use(ip())
-	.onRequest(function setRequestMeta({ store }) {
-		store.startTime = {};
-		store.error = {};
-		store.traceId = resolveTraceId(store);
-		store.startTime[store.traceId] = Bun.nanoseconds() / 1_000_000;
+	.onRequest(function setRequestMeta({ request }) {
+		initRequestMeta(request);
 	})
-	.use(i18nMiddleware)
-	.onError({ as: "global" }, ({ code, error, set, store, request }) => {
-		const traceId = resolveTraceId(store);
-		set.headers["X-Trace-ID"] = traceId;
+	.onError(
+		{ as: "global" },
+		({ code, error, set, request, status: statusFunc, ip: clientIp }) => {
+			const meta = getRequestMeta(request);
+			const { traceId, startTime } = meta;
+			set.headers["X-Trace-ID"] = traceId;
 
-		const setErrorResponse = (status: number, data: ErrorResponseDto) => {
-			store.error[traceId] = {
-				data,
-				status,
-				locale: store.locale?.[traceId],
-				request,
-				rawError: error,
-				known: true,
-			};
-		};
+			const locale = resolveLocaleFromRequest(request);
 
-		if (AppError.isAppError(error)) {
-			setErrorResponse(error.statusCode, {
-				code: error.code as ErrorResponseDto["code"],
-				message: error.message,
-			});
-		} else if (code === "NOT_FOUND") {
-			setErrorResponse(404, {
-				code: "NOT_FOUND",
-				message: "error.not-found",
-			});
-		} else if (code === "VALIDATION") {
-			// const detail = error.detail(error.message);
-			// const message = typeof detail === "string" ? detail : detail.summary;
-			setErrorResponse(422, {
-				code: "VALIDATION_ERROR",
-				message: "error.validation",
-			});
-		} else if (error instanceof ElysiaCustomStatusResponse) {
-			if (error.code === 404) {
-				setErrorResponse(error.code, {
+			let status: number;
+			let data: ErrorResponseDto;
+			let known = true;
+
+			if (AppError.isAppError(error)) {
+				status = error.statusCode;
+				data = {
+					code: toValidErrorCode(error.code, error.statusCode),
+					message: error.message,
+				};
+			} else if (code === "NOT_FOUND") {
+				status = 404;
+				data = {
 					code: "NOT_FOUND",
 					message: "error.not-found",
+				};
+			} else if (code === "VALIDATION") {
+				status = 422;
+				data = {
+					code: "VALIDATION_ERROR",
+					message: "error.validation",
+				};
+			} else if (code === "PARSE") {
+				status = 400;
+				data = {
+					code: "VALIDATION_ERROR",
+					message: "error.validation",
+				};
+			} else if (error instanceof ElysiaCustomStatusResponse) {
+				const mapped = mapCustomStatusResponse(error);
+				status = mapped.status;
+				data = mapped.data;
+				known = mapped.known;
+			} else {
+				const pgCode = extractPgErrorCode(error);
+				if (pgCode === "23505") {
+					status = 409;
+					data = {
+						code: "ENTITY_CONFLICT",
+						message: "error.validation",
+					};
+				} else if (pgCode === "23503") {
+					status = 400;
+					data = {
+						code: "VALIDATION_ERROR",
+						message: "error.validation",
+					};
+				} else {
+					status = 500;
+					data = {
+						code: "INTERNAL_SERVER_ERROR",
+						message: "error.internal",
+					};
+					known = false;
+				}
+			}
+
+			const requestPath = new URL(request.url).pathname;
+			const userAgent = request.headers.get("user-agent") ?? undefined;
+			const latencyMs = Number((Bun.nanoseconds() / 1_000_000 - startTime).toFixed(3));
+			const level = getLogLevelForRequest(status);
+
+			const logData = {
+				type: "http_request",
+				method: request.method,
+				path: requestPath,
+				status,
+				latencyMs,
+				latency: `${latencyMs.toFixed(3)}ms`,
+				userAgent,
+				ip: clientIp,
+				traceId,
+				error: Bun.inspect(error),
+				errorCode: data.code,
+			};
+
+			if (!known) {
+				appLogger[level](logData.error, {
+					code: data.code,
+					path: requestPath,
+					traceId,
 				});
 			}
-		} else {
-			setErrorResponse(500, {
-				code: "INTERNAL_SERVER_ERROR",
-				message: "error.internal",
-			});
-			store.error[traceId].known = false;
-		}
-	})
-	.onError({ as: "global" }, function logErrorResponse({ store, status: statusFunc, ip }) {
-		const traceId = resolveTraceId(store);
-		const { request, locale, data, status, rawError, known } = store.error[traceId];
-		const startTime = store.startTime[traceId];
-		const requestPath = new URL(request.url).pathname;
+			if (env.NODE_ENV === "production") {
+				pinoLogger[level](logData, `${request.method} ${requestPath} ${status}`);
+			} else {
+				pinoLogger[level](formatGinLog(logData));
+			}
 
-		const userAgent = request.headers?.get("user-agent") ?? undefined;
-
-		const logData = {
-			type: "http_request",
-			method: request.method,
-			path: requestPath,
-			status,
-			latency: startTime
-				? `${(Bun.nanoseconds() / 1_000_000 - startTime).toFixed(3)}ms`
-				: undefined,
-			userAgent,
-			ip,
-			error: Bun.inspect(rawError),
-			errorCode: data.code,
-		};
-		if (!known) {
-			appLogger[getLogLevelForRequest(status ?? 500)](logData.error, data);
+			return getErrorResponse(statusFunc, status, locale, data, traceId);
 		}
-		pinoLogger[getLogLevelForRequest(status ?? 500)](formatGinLog(logData));
-		return getErrorResponse(statusFunc, status, locale, data);
-	});
+	);

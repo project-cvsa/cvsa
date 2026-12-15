@@ -18,7 +18,13 @@ export function parseTokenFromCookie(cookieHeader: string | null | undefined): s
 	const regex = /(?:^|;\s*)cvsa\.session_token=([^;]*)/g;
 	let lastValid: string | null = null;
 	for (const match of cookieHeader.matchAll(regex)) {
-		let raw = decodeURIComponent(match[1].trim());
+		let raw: string;
+		try {
+			raw = decodeURIComponent(match[1].trim());
+		} catch {
+			// Ignore malformed percent-encoding so invalid cookies fall through to 401.
+			continue;
+		}
 		if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
 			raw = raw.slice(1, -1).trim();
 		}

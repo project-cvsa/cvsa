@@ -8,7 +8,7 @@ function createRoleAuthMiddleware(name: string, allowedRoles: readonly string[])
 		if (!authContext) {
 			throw new AppError("error.unauthorized", "UNAUTHORIZED", 401);
 		}
-		const { session, user, roleName } = authContext;
+		const { session, user, roleName, permissions } = authContext;
 		if (!roleName || !allowedRoles.includes(roleName)) {
 			throw new AppError("error.forbidden", "FORBIDDEN", 403);
 		}
@@ -16,6 +16,7 @@ function createRoleAuthMiddleware(name: string, allowedRoles: readonly string[])
 			session,
 			user,
 			roleName,
+			permissions,
 		};
 	});
 }
