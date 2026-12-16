@@ -13,6 +13,7 @@ import type { Principal } from "@cvsa/authentication";
 import { AppError } from "@cvsa/contracts";
 import type { ICatalogCache } from "../../cache";
 import { recordOutboxEvent } from "../../outbox";
+import { withPgErrorMapping } from "../../pgErrors";
 import { assertCanManageLyrics } from "../songPolicy";
 import type { SongId, SongLyricsCreateInput, SongLyricsUpdateInput } from "../songTypes";
 
@@ -23,8 +24,8 @@ export class SongLyricsWriter {
 	) {}
 
 	async create(actor: Principal, songId: SongId, input: SongLyricsCreateInput): Promise<Lyrics> {
-		const lyric = await this.db.transaction((tx) =>
-			this.createInTransaction(tx, actor, songId, input)
+		const lyric = await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.createInTransaction(tx, actor, songId, input))
 		);
 		await this.invalidateCache(songId);
 		return lyric;
@@ -36,15 +37,19 @@ export class SongLyricsWriter {
 		lyricId: number,
 		input: SongLyricsUpdateInput
 	): Promise<Lyrics> {
-		const lyric = await this.db.transaction((tx) =>
-			this.updateInTransaction(tx, actor, songId, lyricId, input)
+		const { record, changed } = await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.updateInTransaction(tx, actor, songId, lyricId, input))
 		);
-		await this.invalidateCache(songId);
-		return lyric;
+		if (changed) {
+			await this.invalidateCache(songId);
+		}
+		return record;
 	}
 
 	async delete(actor: Principal, songId: SongId, lyricId: number): Promise<void> {
-		await this.db.transaction((tx) => this.deleteInTransaction(tx, actor, songId, lyricId));
+		await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.deleteInTransaction(tx, actor, songId, lyricId))
+		);
 		await this.invalidateCache(songId);
 	}
 
@@ -102,7 +107,7 @@ export class SongLyricsWriter {
 		songId: SongId,
 		lyricId: number,
 		input: SongLyricsUpdateInput
-	): Promise<Lyrics> {
+	): Promise<{ record: Lyrics; changed: boolean }> {
 		const songRow = await this.requireSong(tx, songId);
 		assertCanManageLyrics(actor, songRow);
 
@@ -115,9 +120,26 @@ export class SongLyricsWriter {
 			throw new AppError("error.lyric.notfound", "NOT_FOUND", 404);
 		}
 
+		const updateData: {
+			language?: string;
+			isTranslated?: boolean;
+			plainText?: string | null;
+			ttml?: string | null;
+			lrc?: string | null;
+		} = {};
+		if (input.language !== undefined) updateData.language = input.language;
+		if (input.isTranslated !== undefined) updateData.isTranslated = input.isTranslated;
+		if (input.plainText !== undefined) updateData.plainText = input.plainText;
+		if (input.ttml !== undefined) updateData.ttml = input.ttml;
+		if (input.lrc !== undefined) updateData.lrc = input.lrc;
+
+		if (Object.keys(updateData).length === 0) {
+			return { record: existing, changed: false };
+		}
+
 		const [updated] = await tx
 			.update(lyrics)
-			.set(input)
+			.set(updateData)
 			.where(eq(lyrics.id, lyricId))
 			.returning();
 		if (!updated) {
@@ -140,7 +162,7 @@ export class SongLyricsWriter {
 			payload: { songId, lyricId },
 		});
 
-		return updated;
+		return { record: updated, changed: true };
 	}
 
 	private async deleteInTransaction(

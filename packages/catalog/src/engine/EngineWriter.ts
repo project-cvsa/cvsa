@@ -12,6 +12,7 @@ import type { Principal } from "@cvsa/authentication";
 import { AppError } from "@cvsa/contracts";
 import type { ICatalogCache } from "../cache";
 import { recordOutboxEvent } from "../outbox";
+import { withPgErrorMapping } from "../pgErrors";
 import {
 	assertCanCreateEngine,
 	assertCanDeleteEngine,
@@ -26,19 +27,25 @@ export class EngineWriter {
 	) {}
 
 	async create(actor: Principal, input: CreateEngineInput): Promise<SvsEngine> {
-		return this.db.transaction((tx) => this.createInTransaction(tx, actor, input));
+		return withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.createInTransaction(tx, actor, input))
+		);
 	}
 
 	async update(actor: Principal, id: EngineId, input: UpdateEngineInput): Promise<SvsEngine> {
-		const updated = await this.db.transaction((tx) =>
-			this.updateInTransaction(tx, actor, id, input)
+		const { record, changed } = await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.updateInTransaction(tx, actor, id, input))
 		);
-		await this.invalidateCache(id);
-		return updated;
+		if (changed) {
+			await this.invalidateCache(id);
+		}
+		return record;
 	}
 
 	async delete(actor: Principal, id: EngineId): Promise<void> {
-		await this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id));
+		await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id))
+		);
 		await this.invalidateCache(id);
 	}
 
@@ -70,9 +77,9 @@ export class EngineWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "SvsEngine",
+			aggregateType: "engine",
 			aggregateId: created.id,
-			eventType: "EngineCreated",
+			eventType: "engine.created",
 			payload: toJson(created),
 		});
 
@@ -84,7 +91,7 @@ export class EngineWriter {
 		actor: Principal,
 		id: EngineId,
 		input: UpdateEngineInput
-	): Promise<SvsEngine> {
+	): Promise<{ record: SvsEngine; changed: boolean }> {
 		assertCanUpdateEngine(actor);
 
 		const [existing] = await tx
@@ -96,15 +103,25 @@ export class EngineWriter {
 			throw new AppError("error.engine.notfound", "NOT_FOUND", 404);
 		}
 
+		const updateData: {
+			name?: string;
+			description?: string | null;
+			localizedDescriptions?: ReturnType<typeof toJson> | null;
+		} = {};
+		if (input.name !== undefined) updateData.name = input.name;
+		if (input.description !== undefined) updateData.description = input.description;
+		if (input.localizedDescriptions !== undefined) {
+			updateData.localizedDescriptions =
+				input.localizedDescriptions === null ? null : toJson(input.localizedDescriptions);
+		}
+
+		if (Object.keys(updateData).length === 0) {
+			return { record: existing, changed: false };
+		}
+
 		const [updated] = await tx
 			.update(svsEngine)
-			.set({
-				name: input.name,
-				description: input.description,
-				localizedDescriptions: input.localizedDescriptions
-					? toJson(input.localizedDescriptions)
-					: undefined,
-			})
+			.set(updateData)
 			.where(eq(svsEngine.id, id))
 			.returning();
 
@@ -122,13 +139,13 @@ export class EngineWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "SvsEngine",
+			aggregateType: "engine",
 			aggregateId: id,
-			eventType: "EngineUpdated",
+			eventType: "engine.updated",
 			payload: toJson(updated),
 		});
 
-		return updated;
+		return { record: updated, changed: true };
 	}
 
 	private async deleteInTransaction(tx: TxClient, actor: Principal, id: EngineId): Promise<void> {
@@ -157,9 +174,9 @@ export class EngineWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "SvsEngine",
+			aggregateType: "engine",
 			aggregateId: id,
-			eventType: "EngineDeleted",
+			eventType: "engine.deleted",
 			payload: { id },
 		});
 	}

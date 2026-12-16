@@ -20,11 +20,12 @@ import {
 } from "@cvsa/snapshot-db";
 import { crawlerEnv } from "@cvsa/env";
 import { treaty } from "@elysiajs/eden";
-import { crawlerControlPlane } from "../src/controlPlane";
+import { crawlerControlPlane, verifyBearerToken } from "../src/controlPlane";
 import {
 	crawlerMq,
 	discoveryQueue,
 	discoveryPipelineProcessor,
+	discoveryWorker,
 	crawlerSnapshotDb,
 	discoveryRepository,
 	networkRuntime,
@@ -215,6 +216,22 @@ describe("crawler control plane", () => {
 		});
 
 		expect(status).toBe(401);
+	});
+
+	test.serial("verifies bearer tokens in constant time and serves /v2/health", async () => {
+		expect(verifyBearerToken(`Bearer ${TOKEN}`, TOKEN)).toBe(true);
+		expect(verifyBearerToken("Bearer short", TOKEN)).toBe(false);
+		expect(verifyBearerToken(undefined, TOKEN)).toBe(false);
+		expect(verifyBearerToken(`Bearer ${TOKEN}`, undefined)).toBe(false);
+
+		const unauth = await crawlerControlPlane.handle(new Request("http://localhost/v2/health"));
+		expect(unauth.status).toBe(401);
+
+		const ok = await crawlerControlPlane.handle(
+			new Request("http://localhost/v2/health", { headers: authorized.headers })
+		);
+		expect(ok.status).toBe(200);
+		expect(await ok.json()).toMatchObject({ status: "ok", uptimeSec: expect.any(Number) });
 	});
 
 	test.serial("answers an unmatched route with a 404 error body instead of 500", async () => {
@@ -565,6 +582,7 @@ describe("crawler control plane", () => {
 				expect(result.status).toBe(200);
 			};
 			try {
+				await discoveryWorker.start?.();
 				await save(1);
 				await discoveryQueue.add(
 					`${prefix}-first`,

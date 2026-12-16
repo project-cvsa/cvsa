@@ -69,6 +69,7 @@ export const ERROR_CODES = [
 	"INVITE_CODE_EXPIRED",
 	"INVITE_CODE_EXHAUSTED",
 	"ROLE_NOT_FOUND",
+	"RATE_LIMIT_ERROR",
 	"NETWORK_ERROR",
 ] as const satisfies readonly ApiErrorCode[];
 

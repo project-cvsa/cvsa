@@ -18,5 +18,12 @@ process.on("message", (message: unknown) => {
 						modelVersion: "fixture",
 					},
 				};
+	if (request.kind === "classify" && request.input.title.startsWith("delay:")) {
+		const delayMs = Number(request.input.title.slice("delay:".length)) || 50;
+		setTimeout(() => {
+			process.send?.(reply);
+		}, delayMs);
+		return;
+	}
 	process.send?.(reply);
 });

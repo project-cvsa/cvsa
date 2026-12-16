@@ -77,14 +77,33 @@ export function createCrawlerMq(
 		}
 	};
 	const queues: Array<Pick<Queue<unknown>, "close" | "waitUntilReady">> = [];
-	const workers: Array<Pick<Worker<unknown>, "close">> = [];
-	const workerControllers: AbortController[] = [];
+	const workers: Array<{
+		worker: Pick<Worker<unknown>, "close" | "run" | "isRunning" | "waitUntilReady">;
+		controller: AbortController;
+		start: () => Promise<void>;
+		closed: boolean;
+	}> = [];
 	const logError = (error: Error) =>
 		appLogger.warn("Crawler Redis operation failed", {
 			component: "crawler-mq",
 			message: error.message,
 		});
 	connection.on("error", logError);
+
+	const closeAllWorkers = async (): Promise<void> => {
+		if (workers.length === 0) return;
+		for (const entry of workers) {
+			entry.controller.abort(new Error("Crawler MQ stopped"));
+		}
+		await Promise.allSettled(
+			workers.map(async (entry) => {
+				if (entry.closed) return;
+				entry.closed = true;
+				await bounded(() => entry.worker.close(true), "closeWorker");
+			})
+		);
+		await drainActiveTasks(operationTimeoutMs);
+	};
 
 	return {
 		setOperationTimeout(timeoutMs) {
@@ -108,6 +127,14 @@ export function createCrawlerMq(
 				await connection.ping();
 			});
 			appLogger.info("Crawler MQ connected", { component: "crawler-mq" });
+		},
+
+		async startWorkers(): Promise<void> {
+			await Promise.all(workers.map((entry) => entry.start()));
+		},
+
+		async closeWorkers(): Promise<void> {
+			await closeAllWorkers();
 		},
 
 		createQueue<T>(name: string, options: JobsOptions = {}): CrawlerQueue<T> {
@@ -247,7 +274,6 @@ export function createCrawlerMq(
 			const { onDeadline, ...workerOptions } = options;
 			let taskTimeoutMs = 120_000;
 			const controller = new AbortController();
-			workerControllers.push(controller);
 			const worker = new Worker<T>(
 				name,
 				async (job, token) => {
@@ -339,10 +365,21 @@ export function createCrawlerMq(
 						}
 					});
 				},
-				{ drainDelay: 0.1, ...workerOptions, connection, prefix }
+				{ drainDelay: 0.1, ...workerOptions, autorun: false, connection, prefix }
 			);
 			worker.on("error", logError);
-			workers.push(worker);
+			const entry = {
+				worker,
+				controller,
+				closed: false,
+				start: async (): Promise<void> => {
+					if (entry.closed || controller.signal.aborted || worker.isRunning()) return;
+					await bounded(() => worker.waitUntilReady(), "waitUntilReady");
+					if (entry.closed || controller.signal.aborted || worker.isRunning()) return;
+					void worker.run().catch(logError);
+				},
+			};
+			workers.push(entry);
 			worker.on("failed", (job, error) => {
 				appLogger.error("Crawler MQ job failed", {
 					component: "crawler-mq",
@@ -357,32 +394,30 @@ export function createCrawlerMq(
 				setConcurrency: (concurrency) => {
 					worker.concurrency = concurrency;
 				},
+				start: () => entry.start(),
 				close: (force = true) => {
 					controller.abort(new Error("Crawler worker stopped"));
+					if (entry.closed) return Promise.resolve();
+					entry.closed = true;
 					return bounded(() => worker.close(force), "closeWorker");
 				},
 			};
 		},
 
 		async close(): Promise<void> {
-			for (const controller of workerControllers)
-				controller.abort(new Error("Crawler MQ stopped"));
-			connection.disconnect();
-			await Promise.allSettled(
-				queues.map((queue) => bounded(() => queue.waitUntilReady(), "waitUntilReady"))
-			);
-			await Promise.allSettled(
-				workers.map((worker) => bounded(() => worker.close(true), "closeWorker"))
-			);
-			await drainActiveTasks(operationTimeoutMs);
+			const wasReady = connection.status === "ready";
+			if (!wasReady) connection.disconnect();
+			await closeAllWorkers();
 			await Promise.allSettled(queues.map((queue) => bounded(() => queue.close(), "close")));
-			try {
-				await Promise.race([
-					connection.quit(),
-					new Promise((resolve) => setTimeout(resolve, 300)),
-				]);
-			} catch {
-				// ignored
+			if (wasReady && connection.status === "ready") {
+				try {
+					await Promise.race([
+						connection.quit(),
+						new Promise((resolve) => setTimeout(resolve, 300)),
+					]);
+				} catch {
+					// ignored
+				}
 			}
 			connection.disconnect();
 			appLogger.info("Crawler MQ closed", { component: "crawler-mq" });

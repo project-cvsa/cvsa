@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HttpUrlSchema } from "./url";
 
 // Artist
 export const ArtistSchema = z.object({
@@ -33,12 +34,12 @@ export const CreateArtistRequestSchema = z.object({
 export type CreateArtistRequestDto = z.infer<typeof CreateArtistRequestSchema>;
 
 export const UpdateArtistRequestSchema = z.object({
-	name: z.string().optional(),
-	localizedNames: z.record(z.string(), z.string()).optional(),
+	name: z.string().nullable().optional(),
+	localizedNames: z.record(z.string(), z.string()).nullable().optional(),
 	language: z.string().optional(),
 	aliases: z.array(z.string()).optional(),
-	description: z.string().optional(),
-	localizedDescriptions: z.record(z.string(), z.string()).optional(),
+	description: z.string().nullable().optional(),
+	localizedDescriptions: z.record(z.string(), z.string()).nullable().optional(),
 });
 export type UpdateArtistRequestDto = z.infer<typeof UpdateArtistRequestSchema>;
 
@@ -64,7 +65,7 @@ export type SingerDetailsResponseDto = z.infer<typeof SingerDetailsResponseSchem
 
 export const CreateSingerRequestSchema = z.object({
 	name: z.string().optional(),
-	avatarUrl: z.string().optional(),
+	avatarUrl: HttpUrlSchema.optional(),
 	description: z.string().optional(),
 	localizedNames: z.record(z.string(), z.string()).optional(),
 	localizedDescriptions: z.record(z.string(), z.string()).optional(),
@@ -73,11 +74,11 @@ export const CreateSingerRequestSchema = z.object({
 export type CreateSingerRequestDto = z.infer<typeof CreateSingerRequestSchema>;
 
 export const UpdateSingerRequestSchema = z.object({
-	name: z.string().optional(),
-	avatarUrl: z.string().optional(),
-	description: z.string().optional(),
-	localizedNames: z.record(z.string(), z.string()).optional(),
-	localizedDescriptions: z.record(z.string(), z.string()).optional(),
+	name: z.string().nullable().optional(),
+	avatarUrl: HttpUrlSchema.nullable().optional(),
+	description: z.string().nullable().optional(),
+	localizedNames: z.record(z.string(), z.string()).nullable().optional(),
+	localizedDescriptions: z.record(z.string(), z.string()).nullable().optional(),
 	language: z.string().optional(),
 });
 export type UpdateSingerRequestDto = z.infer<typeof UpdateSingerRequestSchema>;
@@ -111,8 +112,8 @@ export type CreateArtistRoleRequestDto = z.infer<typeof CreateArtistRoleRequestS
 export const UpdateArtistRoleRequestSchema = z.object({
 	name: z.string().min(1).optional(),
 	language: z.string().optional(),
-	localizedNames: z.record(z.string(), z.string()).optional(),
-	description: z.string().optional(),
+	localizedNames: z.record(z.string(), z.string()).nullable().optional(),
+	description: z.string().nullable().optional(),
 });
 export type UpdateArtistRoleRequestDto = z.infer<typeof UpdateArtistRoleRequestSchema>;
 
@@ -142,7 +143,7 @@ export type CreateEngineRequestDto = z.infer<typeof CreateEngineRequestSchema>;
 
 export const UpdateEngineRequestSchema = z.object({
 	name: z.string().min(1).optional(),
-	description: z.string().optional(),
-	localizedDescriptions: z.record(z.string(), z.string()).optional(),
+	description: z.string().nullable().optional(),
+	localizedDescriptions: z.record(z.string(), z.string()).nullable().optional(),
 });
 export type UpdateEngineRequestDto = z.infer<typeof UpdateEngineRequestSchema>;

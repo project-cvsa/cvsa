@@ -14,10 +14,11 @@ export const artistCreateHandler = new Elysia({ name: "artistCreateHandler" })
 	.use(authMiddleware)
 	.post(
 		"/artist",
-		async ({ body, status, user, roleName }) => {
+		async ({ body, status, user, roleName, permissions }) => {
 			const actor = createUserPrincipal({
 				userId: user.id,
 				roles: roleName ? [roleName] : [],
+				permissions,
 			});
 			const artist = await traceTask("artistWriter.create", async () => {
 				const row = await artistWriter.create(actor, body);

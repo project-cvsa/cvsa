@@ -233,9 +233,78 @@ export class TrackingRepository implements ITrackingRepository {
 	): Promise<void> {
 		if (updates.length === 0) return;
 		await this.trace("tracking.updateSchedules", async () => {
-			for (const item of updates) {
-				await this.updateSchedule(item.aid, item.update, item.expectedLeaseUntil);
+			// Postgres UPDATE ... FROM is non-deterministic if two source rows target
+			// the same aid; fall back to sequential writes only in that degenerate case.
+			const uniqueAids = new Set(updates.map((item) => item.aid));
+			if (uniqueAids.size < updates.length) {
+				for (const item of updates) {
+					await this.updateSchedule(item.aid, item.update, item.expectedLeaseUntil);
+				}
+				return;
 			}
+
+			const payload = JSON.stringify(
+				updates.map(({ aid, update, expectedLeaseUntil }) => {
+					const row: Record<string, unknown> = {
+						aid: aid.toString(),
+						checkLease: expectedLeaseUntil !== undefined,
+						expectedLeaseUntil: expectedLeaseUntil?.toString() ?? null,
+					};
+					if (update.state) row.state = update.state;
+					if (update.eligibleAt !== undefined)
+						row.eligibleAt = update.eligibleAt?.toString() ?? null;
+					if (update.nextSnapshotAt !== undefined)
+						row.nextSnapshotAt = update.nextSnapshotAt.toString();
+					if (update.scheduleReason !== undefined)
+						row.scheduleReason = update.scheduleReason;
+					if (update.nextMetadataAt !== undefined)
+						row.nextMetadataAt = update.nextMetadataAt?.toString() ?? null;
+					if (update.leaseUntil !== undefined)
+						row.leaseUntil = update.leaseUntil?.toString() ?? null;
+					if (update.lastError !== undefined) row.lastError = update.lastError;
+					if (update.lastViews !== undefined) row.lastViews = update.lastViews;
+					if (update.firstCapturedAt !== undefined)
+						row.firstCapturedAt = update.firstCapturedAt?.toString() ?? null;
+					if (update.lastCapturedAt !== undefined)
+						row.lastCapturedAt = update.lastCapturedAt?.toString() ?? null;
+					if (update.velocity !== undefined) row.velocity = update.velocity;
+					if (update.targetMilestone !== undefined)
+						row.targetMilestone = update.targetMilestone;
+					if (update.etaHours !== undefined) row.etaHours = update.etaHours;
+					if (update.priority !== undefined) row.priority = update.priority;
+					if (update.consecutiveFails !== undefined)
+						row.consecutiveFails = update.consecutiveFails;
+					return row;
+				})
+			);
+			const updatedAtIso = toInstant(new Date()).toString();
+
+			await activeDatabase(this.db).execute(sql`
+				UPDATE video_tracking AS vt
+				SET
+					state = CASE WHEN jsonb_exists(elem, 'state') THEN elem->>'state' ELSE vt.state END,
+					eligible_at = CASE WHEN jsonb_exists(elem, 'eligibleAt') THEN (elem->>'eligibleAt')::timestamptz ELSE vt.eligible_at END,
+					next_snapshot_at = CASE WHEN jsonb_exists(elem, 'nextSnapshotAt') THEN (elem->>'nextSnapshotAt')::timestamptz ELSE vt.next_snapshot_at END,
+					schedule_reason = CASE WHEN jsonb_exists(elem, 'scheduleReason') THEN elem->>'scheduleReason' ELSE vt.schedule_reason END,
+					next_metadata_at = CASE WHEN jsonb_exists(elem, 'nextMetadataAt') THEN (elem->>'nextMetadataAt')::timestamptz ELSE vt.next_metadata_at END,
+					lease_until = CASE WHEN jsonb_exists(elem, 'leaseUntil') THEN (elem->>'leaseUntil')::timestamptz ELSE vt.lease_until END,
+					last_error = CASE WHEN jsonb_exists(elem, 'lastError') THEN elem->>'lastError' ELSE vt.last_error END,
+					last_views = CASE WHEN jsonb_exists(elem, 'lastViews') THEN (elem->>'lastViews')::integer ELSE vt.last_views END,
+					first_captured_at = CASE WHEN jsonb_exists(elem, 'firstCapturedAt') THEN (elem->>'firstCapturedAt')::timestamptz ELSE vt.first_captured_at END,
+					last_captured_at = CASE WHEN jsonb_exists(elem, 'lastCapturedAt') THEN (elem->>'lastCapturedAt')::timestamptz ELSE vt.last_captured_at END,
+					velocity = CASE WHEN jsonb_exists(elem, 'velocity') THEN (elem->>'velocity')::double precision ELSE vt.velocity END,
+					target_milestone = CASE WHEN jsonb_exists(elem, 'targetMilestone') THEN (elem->>'targetMilestone')::integer ELSE vt.target_milestone END,
+					eta_hours = CASE WHEN jsonb_exists(elem, 'etaHours') THEN (elem->>'etaHours')::double precision ELSE vt.eta_hours END,
+					priority = CASE WHEN jsonb_exists(elem, 'priority') THEN (elem->>'priority')::integer ELSE vt.priority END,
+					consecutive_fails = CASE WHEN jsonb_exists(elem, 'consecutiveFails') THEN (elem->>'consecutiveFails')::integer ELSE vt.consecutive_fails END,
+					updated_at = ${updatedAtIso}::timestamptz
+				FROM jsonb_array_elements(${payload}::text::jsonb) AS elem
+				WHERE vt.aid = (elem->>'aid')::bigint
+					AND (
+						NOT (elem->>'checkLease')::boolean
+						OR vt.lease_until = (elem->>'expectedLeaseUntil')::timestamptz
+					)
+			`);
 		});
 	}
 

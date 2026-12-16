@@ -81,7 +81,7 @@ ENV HF_HOME=/app/model/.cache/huggingface
 VOLUME ["/app/model"]
 EXPOSE 16413
 HEALTHCHECK --interval=3s --timeout=5s --start-period=5s --retries=5 \
-	CMD curl -fsS -H "Authorization: Bearer ${CONTROL_API_TOKEN}" http://127.0.0.1:${CONTROL_API_PORT:-16413}/v2/network-runtime/status || exit 1
+	CMD curl -fsS -H "Authorization: Bearer ${CONTROL_API_TOKEN}" http://127.0.0.1:${CONTROL_API_PORT:-16413}/v2/health || exit 1
 CMD ["sh", "-c", "bun dist/migrate.js && bun dist/ensure-timescale.js && exec bun dist/index.js"]
 
 # Stage 8: Builder - Embedding
@@ -102,7 +102,7 @@ ENV EMBEDDING_MODEL_DIR=/app/model
 ENV HF_HOME=/app/model/.cache/huggingface
 VOLUME ["/app/model"]
 EXPOSE 14900
-HEALTHCHECK --interval=3s --timeout=5s --start-period=5s --retries=3 \
+HEALTHCHECK --interval=3s --timeout=5s --start-period=60s --retries=3 \
 	CMD curl -fsS http://127.0.0.1:${PORT:-14900}/health || exit 1
 CMD ["bun", "dist/index.js"]
 

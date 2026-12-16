@@ -1,4 +1,4 @@
-import { SpanStatusCode, trace, context } from "@opentelemetry/api";
+import { isSpanContextValid, SpanStatusCode, trace, context } from "@opentelemetry/api";
 import pkg from "../../package.json";
 
 export const tracer = trace.getTracer(pkg.name, pkg.version);
@@ -17,12 +17,11 @@ export async function traceTask<T>(name: string, fn: () => T): Promise<T> {
 	});
 }
 
-export const getTraceId = () => {
+export const getTraceId = (): string | undefined => {
 	const currentSpan = trace.getSpan(context.active());
-
-	if (currentSpan) {
-		const spanContext = currentSpan.spanContext();
-
-		return spanContext.traceId;
+	if (!currentSpan) {
+		return undefined;
 	}
+	const spanContext = currentSpan.spanContext();
+	return isSpanContextValid(spanContext) ? spanContext.traceId : undefined;
 };

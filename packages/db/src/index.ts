@@ -2,6 +2,7 @@ import { env } from "@cvsa/env";
 import { createDatabaseClient } from "./client";
 
 export * from "./client";
+export * from "./pgErrors";
 export * from "./relations";
 export * from "./schema";
 export * from "./serialize";

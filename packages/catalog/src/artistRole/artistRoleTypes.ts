@@ -12,7 +12,7 @@ export interface CreateArtistRoleInput {
 export interface UpdateArtistRoleInput {
 	name?: string;
 	language?: string;
-	localizedNames?: Record<string, string>;
+	localizedNames?: Record<string, string> | null;
 }
 
 export type ArtistRoleRecord = ArtistRole;

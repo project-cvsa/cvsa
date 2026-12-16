@@ -4,6 +4,7 @@ export interface IRepositoryWithGetDetails<T> {
 import type { SearchManager } from "./manager";
 import type { SearchResponse } from "meilisearch";
 import type { EmbeddingAppApi } from "@embedding-contract";
+import { appLogger } from "@cvsa/logger";
 import { unique, keys } from "remeda";
 
 export interface LocalizableEntity {
@@ -53,6 +54,36 @@ export abstract class ISearchService<T extends LocalizableEntity, TIndex extends
 			: { "potion-multilingual-128M": null };
 	}
 
+	/**
+	 * Fetches a document embedding during outbox indexing. Propagates errors so the
+	 * outbox worker retries instead of permanently indexing documents with null vectors.
+	 */
+	protected async getEmbedding(text: string): Promise<number[] | undefined> {
+		const response = await this.embeddingManager.embeddings.post({
+			texts: [text],
+		});
+		if (response?.error) {
+			throw new Error(`Embedding request failed with status ${response.error.status}`);
+		}
+		const vector = response?.data?.embeddings?.[0];
+		return vector && vector.length > 0 ? vector : undefined;
+	}
+
+	/**
+	 * Fetches a query embedding for search, degrading gracefully to lexical search on failure.
+	 */
+	protected async tryGetEmbedding(text: string): Promise<number[] | undefined> {
+		try {
+			return await this.getEmbedding(text);
+		} catch (error) {
+			appLogger.warn("Embedding request failed; degrading gracefully to lexical search", {
+				entityType: this.entityType,
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return undefined;
+		}
+	}
+
 	public async sync(id: number): Promise<void> {
 		if (!this.searchManager) {
 			throw new Error(
@@ -87,6 +118,7 @@ export abstract class ISearchService<T extends LocalizableEntity, TIndex extends
 
 		for (const language of languages) {
 			const indexUid = `${this.entityType}_${language}`;
+			await this.searchManager.ensureIndexSettings(indexUid);
 			const index = await this.searchManager.getAdminIndex<TIndex>(indexUid);
 			const document = await this.getDocument(entity, language);
 			const task = await index.addDocuments([document], {
@@ -102,19 +134,20 @@ export abstract class ISearchService<T extends LocalizableEntity, TIndex extends
 		}
 
 		const index = await this.searchManager.getSearchIndex(`${this.entityType}_${language}`);
-		const embeddingResponse = await this.embeddingManager.embeddings.post({
-			texts: [query],
-		});
-		const embeddingAvailable = (embeddingResponse?.data?.embeddings[0]?.length ?? 0) > 0;
+		const vector = await this.tryGetEmbedding(query);
+
+		if (vector) {
+			return index.search(query, {
+				vector,
+				hybrid: {
+					embedder: "potion-multilingual-128M",
+					semanticRatio: 0.25,
+				},
+				showRankingScore: true,
+			});
+		}
 
 		return index.search(query, {
-			vector: embeddingResponse?.data?.embeddings[0],
-			hybrid: embeddingAvailable
-				? {
-						embedder: "potion-multilingual-128M",
-						semanticRatio: 0.25,
-					}
-				: undefined,
 			showRankingScore: true,
 		});
 	}

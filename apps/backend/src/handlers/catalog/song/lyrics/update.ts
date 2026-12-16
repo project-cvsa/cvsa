@@ -15,10 +15,11 @@ export const songLyricsUpdateHandler = new Elysia({ name: "songLyricsUpdateHandl
 	.use(authMiddleware)
 	.patch(
 		"/song/:id/lyric/:lyricId",
-		async ({ body, params, user, roleName, status }) => {
+		async ({ body, params, user, roleName, permissions, status }) => {
 			const principal = createUserPrincipal({
 				userId: user.id,
 				roles: roleName ? [roleName] : [],
+				permissions,
 			});
 			const lyric = await traceTask("songLyricsWriter.update", async () => {
 				const updated = await songLyricsWriter.update(

@@ -1,39 +1,31 @@
-import { Elysia } from "elysia";
-import {
-	EmbeddingRequestSchema,
-	EmbeddingResponseSchema,
-	EmbeddingErrorSchema,
-} from "@cvsa/contracts";
-import { embeddingManager } from "./embedding";
+import { appLogger } from "@cvsa/logger";
 import type { treaty } from "@elysiajs/eden";
+import { createEmbeddingApp } from "./app";
+import { embeddingManager } from "./embedding";
 
 const EMBEDDING_HOST = process.env.HOST ?? "0.0.0.0";
 const EMBEDDING_PORT = process.env.PORT ? Number.parseInt(process.env.PORT, 10) : 14900;
 
-export const app = new Elysia()
-	.get("/health", () => ({
-		status: embeddingManager ? "ok" : "degraded",
-	}))
-	.post(
-		"/embeddings",
-		async ({ body, status }) => {
-			const { texts } = body;
-			const embeddings = await embeddingManager?.getEmbedding(texts);
-			if (!embeddings) {
-				return status(500, { message: "cannot generate embedding" });
-			}
-			return status(200, {
-				embeddings,
-			});
-		},
-		{
-			body: EmbeddingRequestSchema,
-			response: { 200: EmbeddingResponseSchema, 500: EmbeddingErrorSchema },
-		}
-	);
+export const app = createEmbeddingApp(embeddingManager);
 
 if (process.env.NODE_ENV !== "test") {
 	app.listen({ hostname: EMBEDDING_HOST, port: EMBEDDING_PORT });
+
+	let shuttingDown = false;
+	const shutdown = async (signal: string): Promise<void> => {
+		if (shuttingDown) return;
+		shuttingDown = true;
+		appLogger.info(`Received ${signal}, shutting down embedding service...`);
+		try {
+			await app.stop();
+		} catch (e) {
+			appLogger.warn("Failed to stop embedding HTTP server cleanly", { error: String(e) });
+		}
+		process.exit(0);
+	};
+
+	process.once("SIGTERM", () => void shutdown("SIGTERM"));
+	process.once("SIGINT", () => void shutdown("SIGINT"));
 }
 
 export type EmbeddingApp = typeof app;

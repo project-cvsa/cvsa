@@ -14,13 +14,13 @@ export interface CreateArtistInput {
 }
 
 export interface UpdateArtistInput {
-	name?: string;
-	localizedNames?: Record<string, string>;
+	name?: string | null;
+	localizedNames?: Record<string, string> | null;
 	language?: string;
 	aliases?: string[];
-	description?: string;
-	localizedDescriptions?: Record<string, string>;
-	userId?: string;
+	description?: string | null;
+	localizedDescriptions?: Record<string, string> | null;
+	userId?: string | null;
 }
 
 export type ArtistRecord = Artist;

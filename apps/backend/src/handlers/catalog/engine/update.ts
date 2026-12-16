@@ -15,10 +15,11 @@ export const engineUpdateHandler = new Elysia({ name: "engineUpdateHandler" })
 	.use(authMiddleware)
 	.patch(
 		"/engine/:id",
-		async ({ params, body, status, user, roleName }) => {
+		async ({ params, body, status, user, roleName, permissions }) => {
 			const actor = createUserPrincipal({
 				userId: user.id,
 				roles: roleName ? [roleName] : [],
+				permissions,
 			});
 			const engine = await traceTask("engineWriter.update", async () => {
 				const row = await engineWriter.update(actor, params.id, body);

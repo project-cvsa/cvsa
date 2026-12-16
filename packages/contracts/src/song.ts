@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HttpUrlSchema } from "./url";
 
 export const SongTypeSchema = z.enum([
 	"ORIGINAL",
@@ -72,9 +73,9 @@ export type SongLyricsCreateRequestDto = z.infer<typeof SongLyricsCreateRequestS
 export const SongLyricsUpdateRequestSchema = z.object({
 	language: z.string().optional(),
 	isTranslated: z.boolean().optional(),
-	plainText: z.string().optional(),
-	ttml: z.string().optional(),
-	lrc: z.string().optional(),
+	plainText: z.string().nullable().optional(),
+	ttml: z.string().nullable().optional(),
+	lrc: z.string().nullable().optional(),
 });
 
 export type SongLyricsUpdateRequestDto = z.infer<typeof SongLyricsUpdateRequestSchema>;
@@ -97,7 +98,7 @@ export type SongLyricsListResponseDto = z.infer<typeof SongLyricsListResponseSch
 
 export const SongExternalLinkCreateRequestSchema = z.object({
 	label: z.string().optional().nullable(),
-	url: z.string().min(1),
+	url: HttpUrlSchema,
 	platform: PlatformSchema.optional().nullable(),
 	platformId: z.string().optional().nullable(),
 });
@@ -106,7 +107,7 @@ export type SongExternalLinkCreateRequestDto = z.infer<typeof SongExternalLinkCr
 
 export const SongExternalLinkUpdateRequestSchema = z.object({
 	label: z.string().optional().nullable(),
-	url: z.string().min(1).optional(),
+	url: HttpUrlSchema.optional(),
 	platform: PlatformSchema.optional().nullable(),
 	platformId: z.string().optional().nullable(),
 });
@@ -133,7 +134,7 @@ export const CreateSongRequestSchema = z.object({
 	description: z.string().optional(),
 	localizedDescriptions: z.record(z.string(), z.string()).optional(),
 	duration: z.int().optional(),
-	coverUrl: z.url().optional(),
+	coverUrl: HttpUrlSchema.optional(),
 	publishedAt: z.iso.datetime().optional(),
 	performances: z.array(CreatePerformanceSchema).optional(),
 	creations: z.array(CreateCreationSchema).optional(),
@@ -143,12 +144,12 @@ export const CreateSongRequestSchema = z.object({
 export type CreateSongRequestDto = z.infer<typeof CreateSongRequestSchema>;
 
 export const UpdateSongRequestSchema = z.object({
-	name: z.string().optional(),
-	type: SongTypeSchema.optional(),
-	duration: z.int().optional(),
-	description: z.string().optional(),
-	coverUrl: z.url().optional(),
-	publishedAt: z.iso.datetime().optional(),
+	name: z.string().nullable().optional(),
+	type: SongTypeSchema.nullable().optional(),
+	duration: z.int().nullable().optional(),
+	description: z.string().nullable().optional(),
+	coverUrl: HttpUrlSchema.nullable().optional(),
+	publishedAt: z.iso.datetime().nullable().optional(),
 });
 
 export type UpdateSongRequestDto = z.infer<typeof UpdateSongRequestSchema>;
@@ -178,7 +179,7 @@ export type SongResponseDto = z.infer<typeof SongResponseSchema>;
 
 export const SingerInSongDetailsSchema = z.object({
 	id: z.int(),
-	name: z.string(),
+	name: z.string().nullable().optional(),
 	avatarUrl: z.string().nullable().optional(),
 	description: z.string().nullable().optional(),
 	localizedNames: z.record(z.string(), z.string()).nullable().optional(),
@@ -201,7 +202,7 @@ export type ArtistRoleInSongDetailsDto = z.infer<typeof ArtistRoleInSongDetailsS
 
 export const ArtistInSongDetailsSchema = z.object({
 	id: z.int(),
-	name: z.string(),
+	name: z.string().nullable().optional(),
 	avatarUrl: z.string().nullable().optional(),
 	description: z.string().nullable().optional(),
 	localizedNames: z.record(z.string(), z.string()).nullable().optional(),

@@ -54,12 +54,12 @@ export interface CreateSongInput {
 }
 
 export interface UpdateSongInput {
-	readonly name?: string;
-	readonly type?: SongType;
-	readonly duration?: number;
-	readonly description?: string;
-	readonly coverUrl?: string;
-	readonly publishedAt?: Date | string;
+	readonly name?: string | null;
+	readonly type?: SongType | null;
+	readonly duration?: number | null;
+	readonly description?: string | null;
+	readonly coverUrl?: string | null;
+	readonly publishedAt?: Date | string | null;
 }
 
 export interface SongLyricsCreateInput {
@@ -73,9 +73,9 @@ export interface SongLyricsCreateInput {
 export interface SongLyricsUpdateInput {
 	readonly language?: string;
 	readonly isTranslated?: boolean;
-	readonly plainText?: string;
-	readonly ttml?: string;
-	readonly lrc?: string;
+	readonly plainText?: string | null;
+	readonly ttml?: string | null;
+	readonly lrc?: string | null;
 }
 
 export interface SongExternalLinkCreateInput {

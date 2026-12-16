@@ -13,12 +13,12 @@ export interface CreateSingerInput {
 }
 
 export interface UpdateSingerInput {
-	name?: string;
-	avatarUrl?: string;
+	name?: string | null;
+	avatarUrl?: string | null;
 	language?: string;
-	localizedNames?: Record<string, string>;
-	description?: string;
-	localizedDescriptions?: Record<string, string>;
+	localizedNames?: Record<string, string> | null;
+	description?: string | null;
+	localizedDescriptions?: Record<string, string> | null;
 }
 
 export type SingerRecord = Singer;

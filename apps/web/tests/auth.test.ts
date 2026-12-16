@@ -106,6 +106,7 @@ describe("resolveCurrentAuth()", () => {
 			user: sessionUser as unknown as Parameters<typeof toDtoMock>[0],
 			session: session as unknown as Parameters<typeof sessionToDto>[0],
 			roleName: null,
+			permissions: [],
 		});
 		const request = createRequest({ cookie: "cvsa.session_token=session-token" });
 

@@ -293,4 +293,149 @@ describe("SnapshotService", () => {
 		expect(missing?.leaseUntil).not.toBeNull();
 		expect((await trackingRepo.getTracking(requestedAid1))?.leaseUntil).toBeNull();
 	});
+
+	test("falls back to getVideoDetails stats when a repeatedly missing video is still live on view/detail", async () => {
+		const snapshotRepo = new FakeSnapshotRepository();
+		const trackingRepo = new InMemoryTrackingRepository();
+		await seedDue(trackingRepo, 777n, 100);
+		await trackingRepo.updateSchedule(777n, {
+			consecutiveFails: 1,
+			lastError: "video_missing_from_stats_response",
+		});
+
+		const client = new BilibiliClient({
+			request: async (url, options) => {
+				const body = url.includes("finger/spi")
+					? { code: 0, data: { b_3: "device3", b_4: "device4" } }
+					: url.includes("GenWebTicket")
+						? {
+								code: 0,
+								data: {
+									ticket: "ticket",
+									nav: { img: "a".repeat(32), sub: "b".repeat(32) },
+								},
+							}
+						: url.includes("view/detail")
+							? {
+									code: 0,
+									data: {
+										View: {
+											aid: 777,
+											bvid: "BV1000000777",
+											stat: {
+												aid: 777,
+												view: 550,
+												danmaku: 12,
+												reply: 3,
+												like: 25,
+												coin: 8,
+												share: 4,
+												favorite: 19,
+											},
+										},
+										Card: { card: {} },
+										Tags: [],
+									},
+								}
+							: { code: 0, data: [] };
+				return {
+					status: 200,
+					headers: {},
+					body: options?.method === "HEAD" ? "" : JSON.stringify(body),
+				};
+			},
+		});
+
+		const service = new SnapshotService(client, snapshotRepo, trackingRepo);
+		const result = await service.processBatch([777n]);
+		expect(result.status).toBe("success");
+		if (result.status !== "success") throw new Error("Expected fallback success");
+		expect(result.inserted).toBe(1);
+		expect(result.retryAids).toEqual([]);
+		expect(snapshotRepo.createdSnapshots).toHaveLength(1);
+		expect(snapshotRepo.createdSnapshots[0]?.views).toBe(550);
+		const settled = await trackingRepo.getTracking(777n);
+		expect(settled?.lastViews).toBe(550);
+		expect(settled?.consecutiveFails).toBe(0);
+		expect(settled?.lastError).toBeNull();
+		expect(settled?.leaseUntil).toBeNull();
+	});
+
+	test("releases lease without archiving on transient error cap, and archives only on exhausted missing-stats unavailability", async () => {
+		const repo = new InMemoryTrackingRepository();
+		await seedDue(repo, 901n, 100);
+		await seedDue(repo, 902n, 200);
+		await seedDue(repo, 903n, 300);
+		await repo.updateSchedule(901n, { state: "milestone", priority: 1, consecutiveFails: 2 });
+		await repo.updateSchedule(902n, { state: "regular", consecutiveFails: 0 });
+		await repo.updateSchedule(903n, { state: "regular", consecutiveFails: 2 });
+
+		const service = new SnapshotService(
+			statsClient({}),
+			new FakeSnapshotRepository(),
+			repo,
+			undefined,
+			undefined,
+			undefined,
+			3
+		);
+
+		// Transient rate limit (-509): drops exhausted aid from retryAids and releases lease,
+		// but MUST preserve its current state instead of archiving a healthy video.
+		const transientRetry = await service.retryBatch(
+			[901n, 902n],
+			undefined,
+			"bilibili_api_error:-509"
+		);
+		expect(transientRetry.aids).toEqual(["902"]);
+
+		const exhaustedTransient = await repo.getTracking(901n);
+		expect(exhaustedTransient?.state).toBe("milestone");
+		expect(exhaustedTransient?.priority).toBe(1);
+		expect(exhaustedTransient?.leaseUntil).toBeNull();
+		expect(exhaustedTransient?.consecutiveFails).toBe(3);
+
+		const remaining = await repo.getTracking(902n);
+		expect(remaining?.consecutiveFails).toBe(1);
+		expect(remaining?.leaseUntil).not.toBeNull();
+
+		// Exhausted video_missing_from_stats_response: archives cleanly.
+		const missingRetry = await service.retryBatch(
+			[903n],
+			undefined,
+			"video_missing_from_stats_response"
+		);
+		expect(missingRetry.aids).toEqual([]);
+		const exhaustedMissing = await repo.getTracking(903n);
+		expect(exhaustedMissing?.state).toBe("archive");
+		expect(exhaustedMissing?.priority).toBe(4);
+		expect(exhaustedMissing?.leaseUntil).toBeNull();
+	});
+
+	test("skips redundant DB lease rewrites on short local_capacity deferrals with sufficient lease headroom", async () => {
+		const repo = new InMemoryTrackingRepository();
+		let updateCalls = 0;
+		const originalUpdateSchedules = repo.updateSchedules.bind(repo);
+		repo.updateSchedules = async (updates) => {
+			updateCalls++;
+			return originalUpdateSchedules(updates);
+		};
+		const leaseUntil = new Date(Date.now() + 4 * 60_000).toISOString();
+		repo.trackings.set(
+			555n,
+			createTrackingRow(555n, {
+				nextSnapshotAt: toInstant(new Date(Date.now() - 10_000)),
+				leaseUntil: toInstant(new Date(leaseUntil)),
+			})
+		);
+
+		const service = new SnapshotService(statsClient({}), new FakeSnapshotRepository(), repo);
+		const deferred = await service.retryBatch([555n], 500, "local_capacity", leaseUntil);
+		expect(deferred).toEqual({
+			aids: ["555"],
+			leaseUntil,
+			delayMs: 500,
+		});
+		expect(updateCalls).toBe(0);
+	});
 });

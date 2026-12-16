@@ -1,4 +1,5 @@
 import type { Job } from "bullmq";
+import { isOutboxAggregateType, type OutboxAggregateType } from "@cvsa/catalog/outbox";
 import { appLogger } from "@cvsa/logger";
 import {
 	artistRoleSearchService,
@@ -12,7 +13,7 @@ import type { OutboxService } from "./service";
 
 export interface OutboxProcessorDeps {
 	outboxService: OutboxService;
-	searchServices: Record<string, { sync(id: number): Promise<void> }>;
+	searchServices: Record<OutboxAggregateType, { sync(id: number): Promise<void> }>;
 }
 
 export function createOutboxProcessor(
@@ -37,8 +38,7 @@ export function createOutboxProcessor(
 					}
 				);
 
-				const searchService = deps.searchServices[aggregateType];
-				if (!searchService) {
+				if (!isOutboxAggregateType(aggregateType)) {
 					if (!reportedUnindexed.has(aggregateType)) {
 						reportedUnindexed.add(aggregateType);
 						appLogger.info(
@@ -49,6 +49,7 @@ export function createOutboxProcessor(
 					return;
 				}
 
+				const searchService = deps.searchServices[aggregateType];
 				await searchService.sync(aggregateId);
 			}
 		);

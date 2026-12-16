@@ -14,10 +14,11 @@ export const engineCreateHandler = new Elysia({ name: "engineCreateHandler" })
 	.use(authMiddleware)
 	.post(
 		"/engine",
-		async ({ body, status, user, roleName }) => {
+		async ({ body, status, user, roleName, permissions }) => {
 			const actor = createUserPrincipal({
 				userId: user.id,
 				roles: roleName ? [roleName] : [],
+				permissions,
 			});
 			const engine = await traceTask("engineWriter.create", async () => {
 				const row = await engineWriter.create(actor, body);

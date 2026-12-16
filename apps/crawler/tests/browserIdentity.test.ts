@@ -82,5 +82,11 @@ for (const family of ["chrome", "edge", "safari"] satisfies Array<"chrome" | "ed
 		expect(calls.find((call) => call.requestType === "bilibili:diagnostic")?.adapterId).toBe(
 			"exit"
 		);
+		expect(calls.find((call) => call.url.includes("/search/type"))?.headers?.Referer).toBe(
+			"https://search.bilibili.com/all?keyword=test"
+		);
+		expect(calls.find((call) => call.url.includes("/view/detail"))?.headers?.Referer).toBe(
+			"https://www.bilibili.com/video/av100/"
+		);
 	});
 }

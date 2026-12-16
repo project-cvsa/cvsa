@@ -8,6 +8,8 @@ import {
 	toUnixTimestamp,
 } from "../src/crawler/bilibili";
 import type { NetworkDelegate, NetworkRequest, NetworkResponse } from "@cvsa/network-scheduler";
+import { AdapterProbeService } from "../src/crawler/network/adapterProbeService";
+import type { NetworkRuntimeConfigService } from "../src/crawler/network/service";
 
 describe("bilibili signing utilities", () => {
 	test("generates random verification ID of length 32", () => {
@@ -203,5 +205,115 @@ describe("BilibiliClient", () => {
 		const url = new URL(requestedUrl);
 		expect(url.pathname).toBe("/x/web-interface/archive/related");
 		expect(url.searchParams.get("aid")).toBe("100");
+	});
+
+	test("bulkGetVideoStats handles null data and omits items with null cnt_info or missing play", async () => {
+		const nullDataClient = new BilibiliClient({
+			request: async () => ({
+				status: 200,
+				headers: {},
+				body: JSON.stringify({ code: 0, message: "0", data: null }),
+			}),
+		});
+		const emptyResult = await nullDataClient.bulkGetVideoStats([100, 101]);
+		expect(typeof emptyResult).toBe("object");
+		if (typeof emptyResult === "object") {
+			expect(emptyResult.data).toEqual([]);
+		}
+
+		const nullCntInfoClient = new BilibiliClient({
+			request: async () => ({
+				status: 200,
+				headers: {},
+				body: JSON.stringify({
+					code: 0,
+					message: "0",
+					data: [
+						{ id: 100, cnt_info: null },
+						{ id: 101, cnt_info: {} },
+						{ id: 102, cnt_info: { play: 42 } },
+					],
+				}),
+			}),
+		});
+		const partialResult = await nullCntInfoClient.bulkGetVideoStats([100, 101, 102]);
+		expect(typeof partialResult).toBe("object");
+		if (typeof partialResult === "object") {
+			expect(partialResult.data).toEqual([
+				{
+					aid: 102,
+					views: 42,
+					danmakus: 0,
+					replies: 0,
+					likes: 0,
+					coins: 0,
+					shares: 0,
+					favorites: 0,
+				},
+			]);
+		}
+	});
+});
+
+describe("AdapterProbeService", () => {
+	function probeWith(navPayload: unknown) {
+		const configService: Pick<NetworkRuntimeConfigService, "get"> = {
+			async get() {
+				return {
+					revision: 1,
+					updatedAt: new Date(),
+					config: {
+						adapters: [
+							{
+								id: "direct-a",
+								type: "direct" as const,
+								enabled: true,
+								baseWeight: 1,
+								rateLimits: [],
+							},
+						],
+						bindings: [],
+						requestTypePolicies: {},
+					},
+				};
+			},
+		};
+		const client = new BilibiliClient({
+			request: async () => ({
+				status: 200,
+				headers: {},
+				body: JSON.stringify(navPayload),
+			}),
+		});
+		return new AdapterProbeService(configService, client);
+	}
+
+	test("reports ok: true when anonymous /x/web-interface/nav returns -101 with wbi_img", async () => {
+		const probe = probeWith({
+			code: -101,
+			message: "账号未登录",
+			data: {
+				isLogin: false,
+				wbi_img: {
+					img_url: "https://i0.hdslb.com/bfs/wbi/7cd084481338484ba0e08a3d8beb9821.png",
+					sub_url: "https://i0.hdslb.com/bfs/wbi/435cd5968e7d4d429a39f65342bc6761.png",
+				},
+			},
+		});
+		const result = await probe.test("direct-a");
+		expect(result.ok).toBe(true);
+		expect(result.status).toBe(200);
+		expect(result.error).toBeUndefined();
+	});
+
+	test("reports ok: false when /x/web-interface/nav returns -101 without wbi_img", async () => {
+		const probe = probeWith({
+			code: -101,
+			message: "账号未登录",
+			data: { isLogin: false },
+		});
+		const result = await probe.test("direct-a");
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain("-101");
 	});
 });

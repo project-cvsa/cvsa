@@ -12,6 +12,7 @@ import type { Principal } from "@cvsa/authentication";
 import { AppError } from "@cvsa/contracts";
 import type { ICatalogCache } from "../cache";
 import { recordOutboxEvent } from "../outbox";
+import { withPgErrorMapping } from "../pgErrors";
 import {
 	assertCanCreateArtistRole,
 	assertCanDeleteArtistRole,
@@ -26,7 +27,9 @@ export class ArtistRoleWriter {
 	) {}
 
 	async create(actor: Principal, input: CreateArtistRoleInput): Promise<ArtistRole> {
-		return this.db.transaction((tx) => this.createInTransaction(tx, actor, input));
+		return withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.createInTransaction(tx, actor, input))
+		);
 	}
 
 	async update(
@@ -34,15 +37,19 @@ export class ArtistRoleWriter {
 		id: ArtistRoleId,
 		input: UpdateArtistRoleInput
 	): Promise<ArtistRole> {
-		const updated = await this.db.transaction((tx) =>
-			this.updateInTransaction(tx, actor, id, input)
+		const { record, changed } = await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.updateInTransaction(tx, actor, id, input))
 		);
-		await this.invalidateCache(id);
-		return updated;
+		if (changed) {
+			await this.invalidateCache(id);
+		}
+		return record;
 	}
 
 	async delete(actor: Principal, id: ArtistRoleId): Promise<void> {
-		await this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id));
+		await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id))
+		);
 		await this.invalidateCache(id);
 	}
 
@@ -72,9 +79,9 @@ export class ArtistRoleWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "ArtistRole",
+			aggregateType: "artistRole",
 			aggregateId: created.id,
-			eventType: "ArtistRoleCreated",
+			eventType: "artistRole.created",
 			payload: toJson(created),
 		});
 
@@ -86,7 +93,7 @@ export class ArtistRoleWriter {
 		actor: Principal,
 		id: ArtistRoleId,
 		input: UpdateArtistRoleInput
-	): Promise<ArtistRole> {
+	): Promise<{ record: ArtistRole; changed: boolean }> {
 		assertCanUpdateArtistRole(actor);
 
 		const [existing] = await tx
@@ -98,13 +105,25 @@ export class ArtistRoleWriter {
 			throw new AppError("error.artistRole.notfound", "NOT_FOUND", 404);
 		}
 
+		const updateData: {
+			name?: string;
+			language?: string;
+			localizedNames?: ReturnType<typeof toJson> | null;
+		} = {};
+		if (input.name !== undefined) updateData.name = input.name;
+		if (input.language !== undefined) updateData.language = input.language;
+		if (input.localizedNames !== undefined) {
+			updateData.localizedNames =
+				input.localizedNames === null ? null : toJson(input.localizedNames);
+		}
+
+		if (Object.keys(updateData).length === 0) {
+			return { record: existing, changed: false };
+		}
+
 		const [updated] = await tx
 			.update(artistRole)
-			.set({
-				name: input.name,
-				language: input.language,
-				localizedNames: input.localizedNames ? toJson(input.localizedNames) : undefined,
-			})
+			.set(updateData)
 			.where(eq(artistRole.id, id))
 			.returning();
 
@@ -122,13 +141,13 @@ export class ArtistRoleWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "ArtistRole",
+			aggregateType: "artistRole",
 			aggregateId: id,
-			eventType: "ArtistRoleUpdated",
+			eventType: "artistRole.updated",
 			payload: toJson(updated),
 		});
 
-		return updated;
+		return { record: updated, changed: true };
 	}
 
 	private async deleteInTransaction(
@@ -161,9 +180,9 @@ export class ArtistRoleWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "ArtistRole",
+			aggregateType: "artistRole",
 			aggregateId: id,
-			eventType: "ArtistRoleDeleted",
+			eventType: "artistRole.deleted",
 			payload: { id },
 		});
 	}

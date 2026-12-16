@@ -11,8 +11,8 @@ export interface CreateEngineInput {
 
 export interface UpdateEngineInput {
 	name?: string;
-	description?: string;
-	localizedDescriptions?: Record<string, string>;
+	description?: string | null;
+	localizedDescriptions?: Record<string, string> | null;
 }
 
 export type EngineRecord = SvsEngine;

@@ -207,6 +207,7 @@ export class CrawlerStatsCollector implements StatsRecorder {
 	private stateTimer: ReturnType<typeof setInterval> | undefined;
 	private rollupTimer: ReturnType<typeof setInterval> | undefined;
 	private flushing: Promise<number> | undefined;
+	private inFlightSampleState: Promise<void> | undefined;
 	private availabilityMarked = false;
 	private coveredTo: number;
 	private readonly persistIntervalMs: number;
@@ -680,130 +681,171 @@ export class CrawlerStatsCollector implements StatsRecorder {
 	}
 
 	async sampleState(at = this.now()): Promise<void> {
+		if (this.inFlightSampleState) return this.inFlightSampleState;
+		const work = this.runSampleState(at).finally(() => {
+			if (this.inFlightSampleState === work) this.inFlightSampleState = undefined;
+		});
+		this.inFlightSampleState = work;
+		return work;
+	}
+
+	private async runSampleState(at: number): Promise<void> {
 		const store = this.store;
 		if (!store) return;
 		const slot = Math.floor(at / STATE_SLOT_MS) * STATE_SLOT_MS;
 		if (slot === this.lastStateSlot) return;
-		const saved = await store.withStateSamplingLock(async () => {
-			const sampledAt = toInstant(new Date(slot));
-			const rows: Parameters<StatsStore["saveStates"]>[0] = [];
-			const latest = await store.latestStateSampleAt();
-			if (latest !== null) {
-				const earliest = Math.max(latest + STATE_SLOT_MS, slot - 5 * 60_000);
-				for (
-					let missing = Math.ceil(earliest / STATE_SLOT_MS) * STATE_SLOT_MS;
-					missing < slot;
-					missing += STATE_SLOT_MS
-				) {
-					for (const item of GLOBAL_STATE_ITEMS)
+
+		const sampledAt = toInstant(new Date(slot));
+		const sampledRows: Parameters<StatsStore["saveStates"]>[0] = [];
+		const shouldSampleResources = Boolean(
+			this.overviewDeps.resourceState && at - this.lastResourceAt >= this.resourceIntervalMs
+		);
+		let sampledQueues: Record<string, import("./types").StatsQueueSnapshot> | undefined;
+		let sampledTracking: import("./types").StatsTrackingState | undefined;
+
+		const collect = async <T>(item: string, load: () => Promise<T>, scope = "global") => {
+			try {
+				const data = await load();
+				sampledRows.push({ sampledAt, scope, item, status: "success", data });
+			} catch (error) {
+				sampledRows.push({
+					sampledAt,
+					scope,
+					item,
+					status: "failure",
+					data: { error: error instanceof Error ? error.message : String(error) },
+				});
+			}
+		};
+
+		// Run external/slow probes (Redis, ONNX IPC, ps fork, Postgres aggregations)
+		// outside the advisory-lock transaction so DB connections/locks are held only
+		// for the brief persistence write.
+		const tasks: Promise<void>[] = [];
+		if (this.overviewDeps.queueCounts) {
+			const loadQueues = this.overviewDeps.queueCounts;
+			tasks.push(
+				(async () => {
+					try {
+						const queues = await loadQueues();
+						sampledQueues = queues;
+						sampledRows.push({
+							sampledAt,
+							scope: "global",
+							item: "queues",
+							status: "success",
+							data: queues,
+						});
+					} catch (error) {
+						sampledRows.push({
+							sampledAt,
+							scope: "global",
+							item: "queues",
+							status: "failure",
+							data: { error: error instanceof Error ? error.message : String(error) },
+						});
+					}
+				})()
+			);
+		}
+		if (this.overviewDeps.trackingState) {
+			const loadTracking = this.overviewDeps.trackingState;
+			tasks.push(
+				(async () => {
+					try {
+						const tracking = await loadTracking(at);
+						sampledTracking = tracking;
+						sampledRows.push({
+							sampledAt,
+							scope: "global",
+							item: "tracking",
+							status: "success",
+							data: tracking,
+						});
+					} catch (error) {
+						sampledRows.push({
+							sampledAt,
+							scope: "global",
+							item: "tracking",
+							status: "failure",
+							data: { error: error instanceof Error ? error.message : String(error) },
+						});
+					}
+				})()
+			);
+		}
+		if (this.overviewDeps.modelState) {
+			const loadModel = this.overviewDeps.modelState;
+			tasks.push(collect("model", () => loadModel()));
+		}
+		if (this.overviewDeps.exportState) {
+			const loadExport = this.overviewDeps.exportState;
+			tasks.push(collect("export", () => loadExport()));
+		}
+		if (this.overviewDeps.strategies) {
+			const loadStrategies = this.overviewDeps.strategies;
+			tasks.push(collect("strategies", () => loadStrategies()));
+		}
+		if (shouldSampleResources && this.overviewDeps.resourceState) {
+			const loadResources = this.overviewDeps.resourceState;
+			tasks.push(collect("resources", () => loadResources(), this.instanceId));
+		}
+		await Promise.all(tasks);
+
+		const outcome = await store.withStateSamplingLock<"written" | "already_sampled">(
+			async () => {
+				const rows: Parameters<StatsStore["saveStates"]>[0] = [];
+				const latest = await store.latestStateSampleAt();
+				if (latest !== null && latest >= slot) {
+					return "already_sampled";
+				}
+				if (latest !== null) {
+					const earliest = Math.max(latest + STATE_SLOT_MS, slot - 5 * 60_000);
+					for (
+						let missing = Math.ceil(earliest / STATE_SLOT_MS) * STATE_SLOT_MS;
+						missing < slot;
+						missing += STATE_SLOT_MS
+					) {
+						for (const item of GLOBAL_STATE_ITEMS)
+							rows.push({
+								sampledAt: toInstant(new Date(missing)),
+								scope: "global",
+								item,
+								status: "missing",
+								data: {},
+							});
 						rows.push({
 							sampledAt: toInstant(new Date(missing)),
-							scope: "global",
-							item,
+							scope: this.instanceId,
+							item: "resources",
 							status: "missing",
 							data: {},
 						});
-					rows.push({
-						sampledAt: toInstant(new Date(missing)),
-						scope: this.instanceId,
-						item: "resources",
-						status: "missing",
-						data: {},
-					});
-				}
-			}
-			const collect = async <T>(item: string, load: () => Promise<T>, scope = "global") => {
-				try {
-					const data = await load();
-					rows.push({ sampledAt, scope, item, status: "success", data });
-				} catch (error) {
-					rows.push({
-						sampledAt,
-						scope,
-						item,
-						status: "failure",
-						data: { error: error instanceof Error ? error.message : String(error) },
-					});
-				}
-			};
-			if (this.overviewDeps.queueCounts) {
-				try {
-					const queues = await this.overviewDeps.queueCounts();
-					rows.push({
-						sampledAt,
-						scope: "global",
-						item: "queues",
-						status: "success",
-						data: queues,
-					});
-					for (const [queue, counts] of Object.entries(queues)) {
-						if (queue === "tracking" || queue === "discovery")
-							this.metrics?.recordQueue(queue, counts);
 					}
-				} catch (error) {
-					rows.push({
-						sampledAt,
-						scope: "global",
-						item: "queues",
-						status: "failure",
-						data: { error: error instanceof Error ? error.message : String(error) },
-					});
+				}
+				rows.push(...sampledRows);
+				await store.saveStates(rows);
+				return "written";
+			}
+		);
+		if (outcome === "written") {
+			this.lastStateSlot = slot;
+			if (shouldSampleResources) this.lastResourceAt = at;
+			if (sampledQueues) {
+				for (const [queue, counts] of Object.entries(sampledQueues)) {
+					if (queue === "tracking" || queue === "discovery")
+						this.metrics?.recordQueue(queue, counts);
 				}
 			}
-			if (this.overviewDeps.trackingState) {
-				try {
-					const tracking = await this.overviewDeps.trackingState(at);
-					rows.push({
-						sampledAt,
-						scope: "global",
-						item: "tracking",
-						status: "success",
-						data: tracking,
-					});
-					this.metrics?.recordTracking({
-						overdueCount: tracking.dueNow,
-						maxOverdueLagSec: tracking.maxOverdueLagSec,
-					});
-				} catch (error) {
-					rows.push({
-						sampledAt,
-						scope: "global",
-						item: "tracking",
-						status: "failure",
-						data: { error: error instanceof Error ? error.message : String(error) },
-					});
-				}
+			if (sampledTracking) {
+				this.metrics?.recordTracking({
+					overdueCount: sampledTracking.dueNow,
+					maxOverdueLagSec: sampledTracking.maxOverdueLagSec,
+				});
 			}
-			if (this.overviewDeps.modelState)
-				await collect(
-					"model",
-					() => this.overviewDeps.modelState?.() ?? Promise.resolve(null)
-				);
-			if (this.overviewDeps.exportState)
-				await collect(
-					"export",
-					() => this.overviewDeps.exportState?.() ?? Promise.resolve(null)
-				);
-			if (this.overviewDeps.strategies)
-				await collect(
-					"strategies",
-					() => this.overviewDeps.strategies?.() ?? Promise.resolve([])
-				);
-			if (
-				this.overviewDeps.resourceState &&
-				at - this.lastResourceAt >= this.resourceIntervalMs
-			) {
-				this.lastResourceAt = at;
-				await collect(
-					"resources",
-					() => this.overviewDeps.resourceState?.() ?? Promise.resolve(null),
-					this.instanceId
-				);
-			}
-			await store.saveStates(rows);
-			return true;
-		});
-		if (saved) this.lastStateSlot = slot;
+		} else if (outcome === "already_sampled") {
+			this.lastStateSlot = slot;
+		}
 	}
 
 	async runHourlyRollup(at = this.now()): Promise<number> {
@@ -1386,7 +1428,6 @@ export class CrawlerStatsCollector implements StatsRecorder {
 
 	async close(): Promise<void> {
 		this.stopPeriodicFlush();
-		await this.sampleState().catch(() => {});
 		await this.flush();
 		if (this.store) {
 			await this.store.upsertInstance({

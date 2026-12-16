@@ -4,6 +4,7 @@ import {
 	type Role,
 	type TxClient,
 	db,
+	extractPgErrorCode,
 	invitationCode,
 	invitationRedemption,
 	role,
@@ -21,6 +22,7 @@ export interface CreateInvitationOptions {
 	maxUses?: number;
 	expiresInDays?: number | null;
 	createdBy?: string | null;
+	actorRoleName?: string | null;
 }
 
 export interface InvitationCodeDto {
@@ -42,6 +44,12 @@ export class InvitationService {
 	 */
 	async create(options: CreateInvitationOptions = {}): Promise<InvitationCodeDto> {
 		const targetRoleName = options.roleName ?? "editor";
+		if (targetRoleName.toUpperCase() === "OWNER" && options.actorRoleName !== "OWNER") {
+			throw new AppError("error.forbidden", "FORBIDDEN", 403, {
+				message: "Only system owners can create OWNER invitation codes.",
+			});
+		}
+
 		let targetRole: Role | null = null;
 
 		if (targetRoleName === "editor") {
@@ -67,17 +75,28 @@ export class InvitationService {
 			expiresAt = Temporal.Instant.fromEpochMilliseconds(ms);
 		}
 
-		const [created] = await db
-			.insert(invitationCode)
-			.values({
-				code,
-				roleId: targetRole.id,
-				maxUses,
-				usedCount: 0,
-				createdBy: options.createdBy ?? null,
-				expiresAt,
-			})
-			.returning();
+		let created: InvitationCode | undefined;
+		try {
+			const [row] = await db
+				.insert(invitationCode)
+				.values({
+					code,
+					roleId: targetRole.id,
+					maxUses,
+					usedCount: 0,
+					createdBy: options.createdBy ?? null,
+					expiresAt,
+				})
+				.returning();
+			created = row;
+		} catch (error) {
+			if (extractPgErrorCode(error) === "23505") {
+				throw new AppError("error.validation", "ENTITY_CONFLICT", 409, {
+					message: `Invitation code '${code}' already exists.`,
+				});
+			}
+			throw error;
+		}
 
 		if (!created) {
 			throw new Error("Failed to create invitation code");

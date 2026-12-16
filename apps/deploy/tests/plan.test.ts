@@ -1,5 +1,21 @@
-import { expect, test } from "bun:test";
-import { planReleaseTargets } from "../src/plan";
+import { afterEach, expect, test } from "bun:test";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defaultTurboAffected, planReleaseTargets } from "../src/plan";
+
+const tempDirs: string[] = [];
+const originalTurboBase = process.env.TURBO_SCM_BASE;
+const originalTurboHead = process.env.TURBO_SCM_HEAD;
+
+afterEach(async () => {
+	if (originalTurboBase === undefined) delete process.env.TURBO_SCM_BASE;
+	else process.env.TURBO_SCM_BASE = originalTurboBase;
+	if (originalTurboHead === undefined) delete process.env.TURBO_SCM_HEAD;
+	else process.env.TURBO_SCM_HEAD = originalTurboHead;
+	await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
+	tempDirs.length = 0;
+});
 
 test("respects manual service selection", async () => {
 	const single = await planReleaseTargets({ selection: "web" });
@@ -102,4 +118,50 @@ test("propagates type-only contract edges from crawler to backend and web", asyn
 		turboAffectedRunner: turboRunner,
 	});
 	expect(result).toEqual(["backend", "crawler", "web"]);
+});
+
+test("propagates type-only contract edges from embedding to backend and web", async () => {
+	const embeddingDiff = async () => ["apps/embedding/src/apiContract.ts"];
+	const turboRunner = async () => ["@cvsa/embedding"];
+	const result = await planReleaseTargets({
+		selection: "affected",
+		gitDiffRunner: embeddingDiff,
+		turboAffectedRunner: turboRunner,
+	});
+	expect(result).toEqual(["backend", "embedding", "web"]);
+});
+
+test("normalizes all-zeros TURBO_SCM_BASE to HEAD^ and passes it to turbo ls --affected", async () => {
+	const binDir = await mkdtemp(join(tmpdir(), "cvsa-plan-bunx-"));
+	tempDirs.push(binDir);
+	const envLog = join(binDir, "env.txt");
+	const bunxPath = join(binDir, "bunx");
+	await Bun.write(
+		bunxPath,
+		`#!/bin/sh
+printf '%s|%s\n' "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" > "${envLog}"
+printf '{"packages":{"items":[{"name":"@cvsa/web"}]}}\n'
+`
+	);
+	await chmod(bunxPath, 0o755);
+
+	process.env.TURBO_SCM_BASE = "0000000000000000000000000000000000000000";
+	process.env.TURBO_SCM_HEAD = "abcdef123456";
+
+	const seenBases: string[] = [];
+	const result = await planReleaseTargets({
+		selection: "affected",
+		gitDiffRunner: async (base) => {
+			seenBases.push(base);
+			return ["apps/web/src/pages/index.astro"];
+		},
+		turboAffectedRunner: async (base, head) => {
+			seenBases.push(base);
+			return defaultTurboAffected(base, head, bunxPath);
+		},
+	});
+
+	expect(result).toEqual(["web"]);
+	expect(seenBases).toEqual(["HEAD^", "HEAD^"]);
+	expect((await Bun.file(envLog).text()).trim()).toBe("HEAD^|abcdef123456");
 });

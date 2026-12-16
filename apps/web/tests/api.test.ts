@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, configureApiClient } from "@lib/api";
+import { resolveApiUrl } from "@lib/api/treaty";
 
 /**
  * Exercises the Eden transport without a server: `fetch` is stubbed, so these
@@ -222,5 +223,53 @@ describe("failure normalization", () => {
 		if (result.ok) return;
 		expect(result.error.code).toBe("INTERNAL_SERVER_ERROR");
 		expect(result.error.message).toBeUndefined();
+	});
+});
+
+describe("resolveApiUrl", () => {
+	const originalInternal = process.env.INTERNAL_API_URL;
+	const originalPublic = process.env.PUBLIC_API_URL;
+
+	afterEach(() => {
+		if (originalInternal === undefined) delete process.env.INTERNAL_API_URL;
+		else process.env.INTERNAL_API_URL = originalInternal;
+		if (originalPublic === undefined) delete process.env.PUBLIC_API_URL;
+		else process.env.PUBLIC_API_URL = originalPublic;
+		vi.unstubAllEnvs();
+		vi.unstubAllGlobals();
+	});
+
+	test("prefers INTERNAL_API_URL over PUBLIC_API_URL during SSR to avoid hairpinning", () => {
+		vi.stubGlobal("window", undefined);
+		vi.stubEnv("PUBLIC_API_URL", "https://api.projectcvsa.com");
+		process.env.PUBLIC_API_URL = "https://api.projectcvsa.com";
+		process.env.INTERNAL_API_URL = "http://backend:16412";
+
+		expect(resolveApiUrl()).toBe("http://backend:16412");
+	});
+
+	test("falls back to PUBLIC_API_URL and then compose default during SSR when INTERNAL_API_URL is unset", () => {
+		vi.stubGlobal("window", undefined);
+		vi.stubEnv("PUBLIC_API_URL", "");
+		delete process.env.INTERNAL_API_URL;
+		process.env.PUBLIC_API_URL = "https://api.projectcvsa.com";
+
+		expect(resolveApiUrl()).toBe("https://api.projectcvsa.com");
+
+		delete process.env.PUBLIC_API_URL;
+		expect(resolveApiUrl()).toBe("http://backend:16412");
+	});
+
+	test("uses browser hostname inference instead of INTERNAL_API_URL on the client", () => {
+		vi.stubGlobal("window", {
+			location: {
+				hostname: "zh.projectcvsa.com",
+				origin: "https://zh.projectcvsa.com",
+			},
+		});
+		vi.stubEnv("PUBLIC_API_URL", "");
+		process.env.INTERNAL_API_URL = "http://backend:16412";
+
+		expect(resolveApiUrl()).toBe("https://api.projectcvsa.com");
 	});
 });

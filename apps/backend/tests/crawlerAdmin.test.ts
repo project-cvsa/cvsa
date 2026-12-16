@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { treaty } from "@elysiajs/eden";
 import { app } from "@/index";
 import { db, role, user as userTable } from "@cvsa/db";
+import { CrawlerQueueJobParamsSchema, MilestoneRecoveryParamsSchema } from "@cvsa/contracts";
 import { eq } from "drizzle-orm";
 import { createSession, ensureAdminRole, ensureEditorRole } from "@cvsa/authentication";
 
@@ -280,5 +281,58 @@ describe("Crawler Admin API Access Control", () => {
 
 		expect([401, 403]).not.toContain(putDiscovery.status);
 		expect([401, 403]).not.toContain(milestoneList.status);
+	});
+
+	test("rejects invalid crawler path params with 422 before forwarding upstream", async () => {
+		const { token } = await createUserSessionWithRole("admin");
+		const headers = { authorization: `Bearer ${token}` };
+
+		const badAid = await api.v2.admin.crawler
+			.tracking({ aid: "not-a-number" })
+			.get({ headers });
+		const badMetaAid = await api.v2.admin.crawler.metadata({ aid: "0" }).get({ headers });
+		const badGraph = await api.v2.admin.crawler
+			.graph({ identifier: "invalid_graph_id!" })
+			.get({ headers });
+		const badAdapter = await api.v2.admin.crawler.network
+			.adapters({ id: "bad.adapter!id" })
+			.test.post(null, { headers });
+		const badDeleteAid = await api.v2.admin.crawler
+			.tracking({ aid: "abc" })
+			.delete(null, { headers });
+
+		for (const res of [badAid, badMetaAid, badGraph, badAdapter, badDeleteAid]) {
+			expect(res.status).toBe(422);
+		}
+
+		// Path traversal payloads (double-encoded %252e%252e -> "%2e%2e" and %2e%2e%2fetc -> "../etc") must be rejected with 422
+		const jobDoubleEncodedTraversal = await app.handle(
+			new Request("http://localhost/v2/admin/crawler/jobs/tracking/%252e%252e", { headers })
+		);
+		const jobSlashTraversal = await app.handle(
+			new Request("http://localhost/v2/admin/crawler/jobs/tracking/%2e%2e%2fetc", { headers })
+		);
+		const recoveryDoubleEncodedTraversal = await app.handle(
+			new Request("http://localhost/v2/admin/crawler/milestones/recoveries/%252e%252e", {
+				headers,
+			})
+		);
+		const recoverySlashTraversal = await app.handle(
+			new Request("http://localhost/v2/admin/crawler/milestones/recoveries/%2e%2e%2fetc", {
+				headers,
+			})
+		);
+		expect(jobDoubleEncodedTraversal.status).toBe(422);
+		expect(jobSlashTraversal.status).toBe(422);
+		expect(recoveryDoubleEncodedTraversal.status).toBe(422);
+		expect(recoverySlashTraversal.status).toBe(422);
+		expect(CrawlerQueueJobParamsSchema.safeParse({ queue: "tracking", id: ".." }).success).toBe(
+			false
+		);
+		expect(CrawlerQueueJobParamsSchema.safeParse({ queue: "tracking", id: "." }).success).toBe(
+			false
+		);
+		expect(MilestoneRecoveryParamsSchema.safeParse({ id: ".." }).success).toBe(false);
+		expect(MilestoneRecoveryParamsSchema.safeParse({ id: "." }).success).toBe(false);
 	});
 });

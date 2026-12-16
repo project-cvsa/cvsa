@@ -1290,4 +1290,168 @@ describe("dynamic discovery feature flags", () => {
 		await processor.processJob({ type: "hot-sample", limit: 5 });
 		expect(mq.state.queuedJobs.map((j) => j.name)).toEqual(["detail-500010", "active-800001"]);
 	});
+
+	test("skips already-rejected metadata, rejected curations, and human-rejected samples before enqueueing detail jobs", async () => {
+		const repo = new InMemoryDiscoveryRepository();
+		const tracking = new InMemoryTrackingRepository();
+		const mq = createFakeMq();
+		const queue = mq.createQueue<DiscoveryJobData>("crawler-discovery");
+
+		// 700001: already rejected in metadata
+		await repo.upsertMetadata({
+			aid: 700_001n,
+			bvid: "BV1000700001",
+			title: "Rejected meta",
+			filterDecision: "rejected",
+		});
+		// 700002: rejected via curation
+		await repo.upsertCuration({
+			aid: 700_002n,
+			bvid: "BV1000700002",
+			status: "rejected",
+			curatedBy: "curator",
+		});
+		// 700003: human-rejected sample
+		await repo.upsertSample({
+			aid: 700_003n,
+			bvid: "BV1000700003",
+			title: "Human rejected",
+			decision: "model_accepted",
+			modelVersion: "test",
+			probabilities: [0.1, 0.9],
+			songProbability: 0.9,
+			humanLabel: 0,
+		});
+		// 700004: brand new unseen video -> must be enqueued
+
+		const client = createDetailClient(
+			new Map([
+				[
+					700_000,
+					{
+						title: "【洛天依原创】种子视频",
+						related: [700_001, 700_002, 700_003, 700_005].map((aid) => ({
+							aid,
+							bvid: `BV1000${aid}`,
+							title: `Related ${aid}`,
+							pic: "",
+							owner: { mid: 1, name: "P", face: "" },
+							stat: {
+								aid,
+								view: 100,
+								danmaku: 0,
+								reply: 0,
+								favorite: 0,
+								coin: 0,
+								share: 0,
+								now_rank: 0,
+								his_rank: 0,
+								like: 0,
+							},
+						})),
+					},
+				],
+			]),
+			{
+				searchResult: [
+					searchVideo(700_001, "Rejected meta"),
+					searchVideo(700_002, "Rejected curation"),
+					searchVideo(700_003, "Human rejected"),
+					searchVideo(700_004, "Fresh candidate"),
+				],
+			}
+		);
+
+		const processor = new DiscoveryPipelineProcessor(
+			client,
+			repo,
+			tracking,
+			queue,
+			undefined,
+			undefined,
+			undefined,
+			true
+		);
+
+		await processor.processJob({
+			type: "search-sweep",
+			config: { keywords: ["洛天依原创"], orders: ["pubdate"], pagesPerQuery: 1 },
+		});
+		expect(mq.state.queuedJobs.map((j) => j.name)).toEqual(["detail-700004"]);
+
+		await processor.processJob({
+			type: "fetch-video-details",
+			aid: "700000",
+			source: "search",
+		});
+		expect(mq.state.queuedJobs.map((j) => j.name)).toEqual(["detail-700004", "detail-700005"]);
+	});
+
+	test("DiscoveryService manual sweep filters rejected candidates before applying manual cap and rethrows task aborts", async () => {
+		const { TaskDeadlineError } = await import("../src/crawler/shared/taskContext");
+		const repo = new InMemoryDiscoveryRepository();
+		const tracking = new InMemoryTrackingRepository();
+		const fetchedAids: number[] = [];
+
+		await repo.upsertMetadata({
+			aid: 710_001n,
+			bvid: "BV1000710001",
+			title: "Rejected meta",
+			filterDecision: "rejected",
+		});
+		await repo.upsertCuration({
+			aid: 710_002n,
+			bvid: "BV1000710002",
+			status: "rejected",
+			curatedBy: "curator",
+		});
+		await repo.upsertSample({
+			aid: 710_003n,
+			bvid: "BV1000710003",
+			title: "Human rejected",
+			decision: "model_accepted",
+			modelVersion: "test",
+			probabilities: [0.1, 0.9],
+			songProbability: 0.9,
+			humanLabel: 0,
+		});
+
+		const baseClient = createDetailClient(
+			new Map([[710_004, { title: "【洛天依原创】手动扫盘新曲" }]]),
+			{
+				searchResult: [
+					searchVideo(710_001, "Rejected meta"),
+					searchVideo(710_002, "Rejected curation"),
+					searchVideo(710_003, "Human rejected"),
+					searchVideo(710_004, "Fresh song"),
+				],
+			}
+		);
+		const origDetails = baseClient.getVideoDetails.bind(baseClient);
+		baseClient.getVideoDetails = async (id) => {
+			fetchedAids.push(Number(id));
+			return origDetails(id);
+		};
+
+		const service = new DiscoveryService(
+			baseClient,
+			repo,
+			tracking,
+			new DiscoveryFilterService()
+		);
+		const result = await service.runSearchSweep({
+			keywords: ["洛天依原创"],
+			pagesPerQuery: 1,
+		});
+		expect(result.newTracked).toBe(1);
+		expect(fetchedAids).toEqual([710_004]);
+
+		// Evaluator must rethrow TaskDeadlineError immediately rather than swallowing it as fetch_failed
+		baseClient.getVideoDetails = async () => {
+			throw new TaskDeadlineError();
+		};
+		await expect(
+			service.evaluator.evaluate({ aid: 710_009n, source: "manual" })
+		).rejects.toThrow("deadline");
+	});
 });

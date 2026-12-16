@@ -311,7 +311,7 @@ export class BilibiliClient {
 		if (uniqueAids.length === 0) return { data: [], time: Date.now() };
 
 		const response = await this.session.request<
-			BilibiliResponse<Array<{ id: number; cnt_info: Record<string, number> }>>
+			BilibiliResponse<Array<{ id: number; cnt_info?: Record<string, number> | null }> | null>
 		>(
 			`${API_ORIGIN}/medialist/gateway/base/resource/infos?resources=${uniqueAids.map((aid) => `${aid}:2`).join(",")}`,
 			{
@@ -339,18 +339,24 @@ export class BilibiliClient {
 			return response.code;
 		}
 
+		const items = Array.isArray(response.data) ? response.data : [];
 		return {
 			time: Date.now(),
-			data: response.data.map(({ id, cnt_info: stats }) => ({
-				aid: id,
-				views: stats.play ?? 0,
-				danmakus: stats.danmaku ?? 0,
-				replies: stats.reply ?? 0,
-				likes: stats.thumb_up ?? 0,
-				coins: stats.coin ?? 0,
-				shares: stats.share ?? 0,
-				favorites: stats.collect ?? 0,
-			})),
+			data: items.flatMap(({ id, cnt_info }) => {
+				if (!cnt_info || typeof cnt_info.play !== "number") return [];
+				return [
+					{
+						aid: id,
+						views: cnt_info.play,
+						danmakus: cnt_info.danmaku ?? 0,
+						replies: cnt_info.reply ?? 0,
+						likes: cnt_info.thumb_up ?? 0,
+						coins: cnt_info.coin ?? 0,
+						shares: cnt_info.share ?? 0,
+						favorites: cnt_info.collect ?? 0,
+					},
+				];
+			}),
 		};
 	}
 }

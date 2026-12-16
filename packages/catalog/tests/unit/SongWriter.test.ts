@@ -169,4 +169,39 @@ describe("SongWriter", () => {
 		expect(result.type).toBe("COVER");
 		expect(result.publishedAt).toBeDefined();
 	});
+
+	it("returns existing song as a no-op on empty update without writing history, outbox, or invalidating cache", async () => {
+		const { writer, getHistoryCreated, getOutboxCreated, getInvalidatedKey } = createMockEnv();
+		const editor = createUserPrincipal({
+			userId: "user-editor-noop",
+			roles: ["editor"],
+		});
+
+		const result = await writer.update(editor, 10, {});
+		expect(result).toEqual(existingSong);
+		expect(getHistoryCreated()).toBeNull();
+		expect(getOutboxCreated()).toBeNull();
+		expect(getInvalidatedKey()).toBe("");
+	});
+
+	it("preserves explicit null to clear nullable fields while omitting undefined", async () => {
+		const { writer, getOutboxCreated } = createMockEnv();
+		const admin = createUserPrincipal({
+			userId: "user-admin-clear",
+			roles: ["admin"],
+		});
+
+		const result = await writer.update(admin, 10, {
+			description: null,
+			publishedAt: null,
+			name: undefined,
+		});
+
+		expect(result.description).toBeNull();
+		expect(result.publishedAt).toBeNull();
+		expect(result.name).toBe("Original Name");
+		expect(getOutboxCreated()).toMatchObject({
+			payload: { id: 10, updatedFields: ["description", "publishedAt"] },
+		});
+	});
 });

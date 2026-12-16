@@ -17,10 +17,11 @@ export const songExternalLinkUpdateHandler = new Elysia({
 	.use(authMiddleware)
 	.patch(
 		"/song/:id/external-link/:linkId",
-		async ({ body, params, user, roleName, status }) => {
+		async ({ body, params, user, roleName, permissions, status }) => {
 			const principal = createUserPrincipal({
 				userId: user.id,
 				roles: roleName ? [roleName] : [],
+				permissions,
 			});
 			const link = await traceTask("songExternalLinkWriter.update", async () => {
 				const updated = await songExternalLinkWriter.update(

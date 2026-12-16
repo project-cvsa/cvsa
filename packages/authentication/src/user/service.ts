@@ -1,8 +1,8 @@
 import { type InvitationCode, type Role, type User, account, db, user } from "@cvsa/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { AppError } from "@cvsa/contracts";
 import { getRandomId } from "../randomId";
-import { hashPassword, verifyPassword } from "../password";
+import { hashPassword, verifyDummyPassword, verifyPassword } from "../password";
 import { createSession, deleteSessionByToken } from "../session";
 import { ensureOwnerRole } from "./roles";
 import { invitationService } from "../invitation/service";
@@ -33,6 +33,11 @@ export class UserService {
 				validatedInvitation = await invitationService.validate(data.inviteCode, tx);
 				roleId = validatedInvitation.roleId;
 			} else {
+				// Serialize first-user OWNER bootstrap so concurrent signups on an empty DB
+				// cannot both observe zero users and mint multiple OWNER accounts.
+				await tx.execute(
+					sql`SELECT pg_advisory_xact_lock(hashtextextended('cvsa.auth.owner_bootstrap', 0))`
+				);
 				const [existingUser] = await tx.select().from(user).limit(1);
 				if (existingUser === undefined || process.env.NODE_ENV === "test") {
 					const ownerRole = await ensureOwnerRole(tx);
@@ -126,6 +131,7 @@ export class UserService {
 			(await db.select().from(user).where(eq(user.username, data.email)).limit(1))[0];
 
 		if (!foundUser) {
+			await verifyDummyPassword(data.password);
 			throw new AppError("error.invalid-cred", "INVALID_CREDENTIALS", 401);
 		}
 
@@ -136,6 +142,7 @@ export class UserService {
 			.limit(1);
 
 		if (!credential?.password) {
+			await verifyDummyPassword(data.password);
 			throw new AppError("error.invalid-cred", "INVALID_CREDENTIALS", 401);
 		}
 

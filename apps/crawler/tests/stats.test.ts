@@ -549,4 +549,235 @@ describe("crawler metrics persistence", () => {
 			await db.disconnect();
 		}
 	});
+
+	test("labelingState computes confusion matrix against real discovery_sample decision values", async () => {
+		const { CrawlerStatsStateRepository } = await import(
+			"../src/crawler/stats/stateRepository"
+		);
+		const { discoverySample } = await import("@cvsa/snapshot-db");
+		const { inArray } = await import("drizzle-orm");
+		const db = createSnapshotDb();
+		await db.connect();
+		const aid1 = 921_000_000_000_001n;
+		const aid2 = 921_000_000_000_002n;
+		const aid3 = 921_000_000_000_003n;
+		const aid4 = 921_000_000_000_004n;
+		const aid5 = 921_000_000_000_005n;
+		const aids = [aid1, aid2, aid3, aid4, aid5];
+		const baseMs = Date.UTC(2031, 4, 1, 0, 0, 0);
+		try {
+			await db.client.delete(discoverySample).where(inArray(discoverySample.aid, aids));
+			await db.client.insert(discoverySample).values([
+				{
+					aid: aid1,
+					bvid: "BV1label00001",
+					title: "tp model",
+					decision: "model_accepted",
+					modelVersion: "akari-3.17",
+					probabilities: [0.1, 0.9],
+					songProbability: 0.9,
+					humanLabel: 1,
+					labeledAt: toInstant(new Date(baseMs + 1_000)),
+				},
+				{
+					aid: aid2,
+					bvid: "BV1label00002",
+					title: "tp whitelist",
+					decision: "whitelist",
+					modelVersion: "rules",
+					probabilities: [],
+					songProbability: 1,
+					humanLabel: 1,
+					labeledAt: toInstant(new Date(baseMs + 2_000)),
+				},
+				{
+					aid: aid3,
+					bvid: "BV1label00003",
+					title: "fp manual_import",
+					decision: "manual_import",
+					modelVersion: "manual",
+					probabilities: [],
+					songProbability: 1,
+					humanLabel: 0,
+					labeledAt: toInstant(new Date(baseMs + 3_000)),
+				},
+				{
+					aid: aid4,
+					bvid: "BV1label00004",
+					title: "tn model_rejected",
+					decision: "model_rejected",
+					modelVersion: "akari-3.17",
+					probabilities: [0.9, 0.1],
+					songProbability: 0.1,
+					humanLabel: 0,
+					labeledAt: toInstant(new Date(baseMs + 4_000)),
+				},
+				{
+					aid: aid5,
+					bvid: "BV1label00005",
+					title: "fn model_rejected",
+					decision: "model_rejected",
+					modelVersion: "akari-3.17",
+					probabilities: [0.8, 0.2],
+					songProbability: 0.2,
+					humanLabel: 1,
+					labeledAt: toInstant(new Date(baseMs + 5_000)),
+				},
+			]);
+
+			const repo = new CrawlerStatsStateRepository(db.client, () => baseMs + 10_000);
+			const result = await repo.labelingState(baseMs, baseMs + 60_000);
+			// manual_import rows must be excluded from automated discovery confusion matrix
+			expect(result).toMatchObject({
+				samples: 4,
+				truePositive: 2,
+				falsePositive: 0,
+				trueNegative: 1,
+				falseNegative: 1,
+			});
+			expect(result.accuracy).toBeCloseTo(3 / 4);
+			expect(result.precision).toBeCloseTo(1);
+			expect(result.recall).toBeCloseTo(2 / 3);
+		} finally {
+			await db.client.delete(discoverySample).where(inArray(discoverySample.aid, aids));
+			await db.disconnect();
+		}
+	});
+
+	test("sampleState executes external probes outside the advisory lock and close skips sampleState", async () => {
+		let insideLock = false;
+		let probeSawLockHeld = false;
+		let probeCalls = 0;
+		const store = new InMemoryStatsStore();
+		const origLock = store.withStateSamplingLock.bind(store);
+		store.withStateSamplingLock = async (work) => {
+			insideLock = true;
+			try {
+				return await origLock(work);
+			} finally {
+				insideLock = false;
+			}
+		};
+
+		let now = START + 30_000;
+		const collector = new CrawlerStatsCollector({
+			now: () => now,
+			store,
+			overview: {
+				async queueCounts() {
+					probeCalls++;
+					if (insideLock) probeSawLockHeld = true;
+					return {
+						tracking: {
+							waiting: 1,
+							prioritized: 0,
+							active: 0,
+							delayed: 0,
+							failed: 0,
+							completed: 0,
+							oldestWaitSec: 0,
+							activeAgeSec: 0,
+						},
+						discovery: {
+							waiting: 0,
+							prioritized: 0,
+							active: 0,
+							delayed: 0,
+							failed: 0,
+							completed: 0,
+							oldestWaitSec: 0,
+							activeAgeSec: 0,
+						},
+					};
+				},
+			},
+		});
+
+		await collector.sampleState();
+		expect(probeCalls).toBe(1);
+		expect(probeSawLockHeld).toBe(false);
+		expect(store.states.some((row) => row.item === "queues" && row.status === "success")).toBe(
+			true
+		);
+
+		// Closing must NOT run sampleState again (avoids writing failure rows after Redis/ML teardown)
+		now += 60_000;
+		await collector.close();
+		expect(probeCalls).toBe(1);
+	});
+
+	test("sampleState deduplicates concurrent calls and skips OTel metrics when slot was already sampled", async () => {
+		const store = new InMemoryStatsStore();
+		const gate = Promise.withResolvers<void>();
+		let probeCalls = 0;
+		let queueMetricsEmitted = 0;
+		let now = START + 60_000;
+
+		const collector = new CrawlerStatsCollector({
+			now: () => now,
+			store,
+			metrics: {
+				recordCounter() {},
+				recordJobOutcome() {},
+				recordDiscovery() {},
+				recordDeferral() {},
+				recordDatabase() {},
+				recordRedis() {},
+				recordLatency() {},
+				recordQueue() {
+					queueMetricsEmitted++;
+				},
+				recordTracking() {},
+			},
+			overview: {
+				async queueCounts() {
+					probeCalls++;
+					await gate.promise;
+					return {
+						tracking: {
+							waiting: 2,
+							prioritized: 0,
+							active: 0,
+							delayed: 0,
+							failed: 0,
+							completed: 0,
+							oldestWaitSec: 0,
+							activeAgeSec: 0,
+						},
+						discovery: {
+							waiting: 0,
+							prioritized: 0,
+							active: 0,
+							delayed: 0,
+							failed: 0,
+							completed: 0,
+							oldestWaitSec: 0,
+							activeAgeSec: 0,
+						},
+					};
+				},
+			},
+		});
+
+		const first = collector.sampleState();
+		const second = collector.sampleState();
+		gate.resolve();
+		await Promise.all([first, second]);
+		expect(probeCalls).toBe(1);
+		expect(queueMetricsEmitted).toBe(2);
+
+		// Another instance already wrote the next slot -> must not emit duplicate OTel metrics
+		now += 30_000;
+		await store.saveStates([
+			{
+				sampledAt: toInstant(new Date(now)),
+				scope: "global",
+				item: "queues",
+				status: "success",
+				data: {},
+			},
+		]);
+		await collector.sampleState();
+		expect(queueMetricsEmitted).toBe(2);
+	});
 });

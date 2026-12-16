@@ -15,6 +15,7 @@ import type { Principal } from "@cvsa/authentication";
 import { AppError } from "@cvsa/contracts";
 import type { ICatalogCache } from "../cache";
 import { recordOutboxEvent } from "../outbox";
+import { withPgErrorMapping } from "../pgErrors";
 import {
 	assertCanCreateSong,
 	assertCanDeleteSong,
@@ -30,19 +31,25 @@ export class SongWriter {
 	) {}
 
 	async create(actor: Principal, input: CreateSongInput): Promise<Song> {
-		return this.db.transaction((tx) => this.createInTransaction(tx, actor, input));
+		return withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.createInTransaction(tx, actor, input))
+		);
 	}
 
 	async update(actor: Principal, id: SongId, input: UpdateSongInput): Promise<Song> {
-		const updated = await this.db.transaction((tx) =>
-			this.updateInTransaction(tx, actor, id, input)
+		const { record, changed } = await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.updateInTransaction(tx, actor, id, input))
 		);
-		await this.invalidateCache(id);
-		return updated;
+		if (changed) {
+			await this.invalidateCache(id);
+		}
+		return record;
 	}
 
 	async delete(actor: Principal, id: SongId): Promise<void> {
-		await this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id));
+		await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id))
+		);
 		await this.invalidateCache(id);
 	}
 
@@ -128,7 +135,7 @@ export class SongWriter {
 		actor: Principal,
 		id: SongId,
 		input: UpdateSongInput
-	): Promise<Song> {
+	): Promise<{ record: Song; changed: boolean }> {
 		const [existing] = await tx
 			.select()
 			.from(song)
@@ -141,11 +148,28 @@ export class SongWriter {
 		assertCanUpdateSong(actor, existing);
 		assertCanUpdateSongFields(actor, existing, input);
 
-		const { publishedAt, ...restUpdateData } = input;
-		const updateData = {
-			...restUpdateData,
-			...(publishedAt !== undefined ? { publishedAt: toInstant(publishedAt) } : {}),
-		};
+		const updateData: {
+			name?: string | null;
+			type?: UpdateSongInput["type"];
+			duration?: number | null;
+			description?: string | null;
+			coverUrl?: string | null;
+			publishedAt?: ReturnType<typeof toInstant> | null;
+		} = {};
+		if (input.name !== undefined) updateData.name = input.name;
+		if (input.type !== undefined) updateData.type = input.type;
+		if (input.duration !== undefined) updateData.duration = input.duration;
+		if (input.description !== undefined) updateData.description = input.description;
+		if (input.coverUrl !== undefined) updateData.coverUrl = input.coverUrl;
+		if (input.publishedAt !== undefined) {
+			updateData.publishedAt =
+				input.publishedAt === null ? null : toInstant(input.publishedAt);
+		}
+
+		const updatedFields = Object.keys(updateData);
+		if (updatedFields.length === 0) {
+			return { record: existing, changed: false };
+		}
 
 		const [updated] = await tx.update(song).set(updateData).where(eq(song.id, id)).returning();
 
@@ -166,10 +190,10 @@ export class SongWriter {
 			aggregateType: "song",
 			aggregateId: id,
 			eventType: "song.updated",
-			payload: { id, updatedFields: Object.keys(input) },
+			payload: { id, updatedFields },
 		});
 
-		return updated;
+		return { record: updated, changed: true };
 	}
 
 	private async deleteInTransaction(tx: TxClient, actor: Principal, id: SongId): Promise<void> {

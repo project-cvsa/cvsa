@@ -41,11 +41,12 @@ test("discovery uses the configured execution limit and saves retries on the sam
 	);
 	try {
 		await mq.connect();
-		createDiscoveryWorker(mq, processor, 1, undefined, () => ({
+		const worker = createDiscoveryWorker(mq, processor, 1, undefined, () => ({
 			maxAttempts: 2,
 			baseDelayMs: 100,
 			maxDelayMs: 100,
 		}));
+		await worker.start?.();
 		await queue.add(
 			"detail",
 			{ type: "fetch-video-details", aid: "42", source: "manual" },
@@ -69,7 +70,7 @@ test("throttled jobs release active slots without using failure attempts", async
 	let completed = false;
 	try {
 		await mq.connect();
-		mq.createWorker<{ throttle: boolean }>(
+		const worker = mq.createWorker<{ throttle: boolean }>(
 			name,
 			async (job) => {
 				if (job.data.throttle) throw new RetryLaterError(30_000);
@@ -77,6 +78,7 @@ test("throttled jobs release active slots without using failure attempts", async
 			},
 			{ concurrency: 1 }
 		);
+		await worker.start?.();
 		await queue.add("throttled", { throttle: true }, { removeOnComplete: false });
 		await queue.add("healthy", { throttle: false }, { removeOnComplete: false });
 		await waitUntil(
@@ -104,7 +106,7 @@ test("a delayed job resumes with saved data and finishes without failed attempts
 	const readyTimes: number[] = [];
 	try {
 		await mq.connect();
-		mq.createWorker<{ offset: number }>(
+		const worker = mq.createWorker<{ offset: number }>(
 			name,
 			async (job) => {
 				starts++;
@@ -117,6 +119,7 @@ test("a delayed job resumes with saved data and finishes without failed attempts
 			},
 			{ concurrency: 1 }
 		);
+		await worker.start?.();
 		await queue.add("resume", { offset: 0 }, { removeOnComplete: false });
 		await waitUntil(
 			async () => (await queue.getJobCounts()).completed === 1,
@@ -151,6 +154,7 @@ test("a hung job expires and the same worker can process the next job", async ()
 			{ concurrency: 1 }
 		);
 		worker.setTaskTimeout?.(30);
+		await worker.start?.();
 		await queue.add("hang", { hang: true }, { attempts: 1 });
 		await queue.add("next", { hang: false }, { removeOnComplete: false });
 		await waitUntil(async () => {
@@ -164,6 +168,101 @@ test("a hung job expires and the same worker can process the next job", async ()
 	} finally {
 		for (const job of await queue.getJobs(["delayed", "waiting", "completed", "failed"]))
 			await queue.removeJob(job.id);
+		await mq.close();
+	}
+});
+
+test("discovery worker defers a resumable search sweep on task deadline without failing in catch", async () => {
+	const mq = createCrawlerMq(undefined, `discovery-deadline-${crypto.randomUUID()}`);
+	const queue = createDiscoveryQueue(mq);
+	const hangGate = Promise.withResolvers<void>();
+	let calls = 0;
+	const client = new BilibiliClient({
+		request: async (url, options) => {
+			if (url.includes("/search/type")) {
+				calls++;
+				if (calls === 2) {
+					await hangGate.promise;
+				}
+				return {
+					status: 200,
+					headers: {},
+					body: JSON.stringify({
+						code: 0,
+						data: {
+							result: [
+								{
+									type: "video",
+									id: 800000 + calls,
+									aid: 800000 + calls,
+									bvid: `BV100080000${calls}`,
+									title: `sweep item ${calls}`,
+									description: "",
+									pic: "",
+									author: "P",
+									mid: 1,
+									typeid: "31",
+									typename: "原创音乐",
+									arcurl: "",
+									play: 10,
+									video_review: 0,
+									favorites: 0,
+									tag: "",
+									review: 0,
+									pubdate: 1700000000,
+									senddate: 1700000000,
+									duration: "03:00",
+									like: 0,
+									upic: "",
+									danmaku: 0,
+								},
+							],
+						},
+					}),
+				};
+			}
+			const data = url.includes("finger/spi")
+				? { b_3: "device3", b_4: "device4" }
+				: { ticket: "ticket", nav: { img: "a".repeat(32), sub: "b".repeat(32) } };
+			return {
+				status: 200,
+				headers: {},
+				body: options?.method === "HEAD" ? "" : JSON.stringify({ code: 0, data }),
+			};
+		},
+	});
+	const detailsQueue =
+		mq.createQueue<import("../src/crawler/discovery/worker").DiscoveryJobData>(
+			"deadline-details"
+		);
+	const processor = new DiscoveryPipelineProcessor(
+		client,
+		new InMemoryDiscoveryRepository(),
+		new InMemoryTrackingRepository(),
+		detailsQueue
+	);
+	try {
+		await mq.connect();
+		const worker = createDiscoveryWorker(mq, processor, 1);
+		worker.setTaskTimeout?.(150);
+		await worker.start?.();
+		await queue.add(
+			"sweep",
+			{
+				type: "search-sweep",
+				config: { keywords: ["test"], orders: ["pubdate"], pagesPerQuery: 2 },
+			},
+			{ jobId: "resumable-sweep", removeOnComplete: false }
+		);
+		await waitUntil(
+			async () => (await queue.getJobCounts()).delayed === 1,
+			"resumable sweep moved to delayed on deadline"
+		);
+		const detail = await queue.getJobDetail("resumable-sweep");
+		expect(detail?.state).toBe("delayed");
+		expect((await queue.getJobCounts()).failed).toBe(0);
+	} finally {
+		hangGate.resolve();
 		await mq.close();
 	}
 });

@@ -10,10 +10,11 @@ export const songDeleteHandler = new Elysia({ name: "songDeleteHandler" })
 	.use(authMiddleware)
 	.delete(
 		"/song/:id",
-		async ({ params, user, roleName, set }) => {
+		async ({ params, user, roleName, permissions, set }) => {
 			const principal = createUserPrincipal({
 				userId: user.id,
 				roles: roleName ? [roleName] : [],
+				permissions,
 			});
 			await traceTask("songWriter.delete", async () => {
 				return await songWriter.delete(principal, params.id);

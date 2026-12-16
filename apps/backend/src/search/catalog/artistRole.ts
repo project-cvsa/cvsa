@@ -20,14 +20,12 @@ export class ArtistRoleSearchService extends ISearchService<
 		role: ArtistRoleDetailsResponseDto,
 		language: string
 	): Promise<ArtistRoleSearchIndex> {
-		const vectors = await this.embeddingManager.embeddings.post({
-			texts: [`Name: ${this.getName(role, language) ?? ""}`],
-		});
+		const vector = await this.getEmbedding(`Name: ${this.getName(role, language) ?? ""}`);
 		return {
 			id: role.id,
 			name: this.getName(role, language) ?? "",
 			localizedNames: role.localizedNames,
-			_vectors: this.buildVectors(vectors.data?.embeddings[0]),
+			_vectors: this.buildVectors(vector),
 		};
 	}
 }

@@ -1,55 +1,56 @@
-import Elysia from "elysia";
+import Elysia, { ElysiaCustomStatusResponse } from "elysia";
 import type { Logger } from "pino";
+import { env } from "@cvsa/env";
 import { pinoLogger } from "@cvsa/logger";
 import { ip } from "elysia-ip";
 import { formatGinLog, getLogLevelForRequest } from "@common/log";
+import { getRequestMeta, initRequestMeta } from "@/common/requestContext";
 
-export interface RequestLoggerOptions {
-	excludePaths?: string[];
+function resolveHttpStatus(responseValue: unknown, setStatus: number | string | undefined): number {
+	if (responseValue instanceof Response) {
+		return responseValue.status;
+	}
+	if (responseValue instanceof ElysiaCustomStatusResponse) {
+		return typeof responseValue.code === "number" ? responseValue.code : 200;
+	}
+	if (typeof setStatus === "number") {
+		return setStatus;
+	}
+	return 200;
 }
 
-export function createRequestLoggerMiddleware(pinoLogger: Logger<never>) {
-	return new Elysia()
+export function createRequestLoggerMiddleware(logger: Logger<never>) {
+	return new Elysia({ name: "requestLoggerMiddleware" })
 		.use(ip())
-		.derive(function setRequestMeta() {
-			return {
-				startTime: Bun.nanoseconds() / 1_000_000,
-			};
+		.onRequest(function setRequestStart({ request }) {
+			initRequestMeta(request);
 		})
 		.onAfterHandle({ as: "global" }, function afterResponseLog(context) {
-			const { request, ip, responseValue, startTime } = context;
+			const { request, ip: clientIp, responseValue, set } = context;
 			const requestPath = new URL(request.url).pathname;
+			const status = resolveHttpStatus(responseValue, set.status);
+			const userAgent = request.headers.get("user-agent") ?? undefined;
+			const meta = getRequestMeta(request);
+			const latencyMs = Number((Bun.nanoseconds() / 1_000_000 - meta.startTime).toFixed(3));
+			const level = getLogLevelForRequest(status);
 
-			const status = (() => {
-				if (!responseValue) {
-					return undefined;
-				}
-				const r = responseValue as { status?: number };
-				if (r.status) {
-					return r.status;
-				}
-				const r2 = responseValue as { code?: number };
-				if (r2.code) {
-					return r2.code;
-				}
-				return undefined;
-			})();
-
-			const userAgent = request.headers?.get("user-agent") ?? undefined;
-
-			const logData: Record<string, unknown> = {
+			const logData = {
 				type: "http_request",
 				method: request.method,
 				path: requestPath,
 				status,
-				latency: startTime
-					? `${(Bun.nanoseconds() / 1_000_000 - startTime).toFixed(3)}ms`
-					: undefined,
+				latencyMs,
+				latency: `${latencyMs.toFixed(3)}ms`,
 				userAgent,
-				ip,
+				ip: clientIp,
+				traceId: meta.traceId,
 			};
 
-			pinoLogger[getLogLevelForRequest(status ?? 200)](formatGinLog(logData));
+			if (env.NODE_ENV === "production") {
+				logger[level](logData, `${request.method} ${requestPath} ${status}`);
+			} else {
+				logger[level](formatGinLog(logData));
+			}
 		});
 }
 

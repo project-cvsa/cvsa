@@ -1,4 +1,6 @@
+import { isTaskAbortedError } from "../shared/boundedOperation";
 import { RetryLaterError } from "../shared/retryLater";
+import { outsideCrawlerTask, TaskDeadlineError } from "../shared/taskContext";
 import { outcomeOfError } from "../stats/outcome";
 import { AppError, type DiscoveryJobProgress, type RetryPolicy } from "@cvsa/contracts";
 import { UnrecoverableError } from "bullmq";
@@ -8,10 +10,10 @@ import { toInstant } from "@cvsa/snapshot-db";
 import type { JobsOptions } from "bullmq";
 import type { BilibiliClient } from "../bilibili";
 import { createNoopStatsRecorder, type StatsRecorder } from "../stats/types";
-import type { CrawlerMq, CrawlerQueue, CrawlerWorker } from "../shared/types";
+import type { CrawlerJob, CrawlerMq, CrawlerQueue, CrawlerWorker } from "../shared/types";
 import type { ITrackingRepository } from "../tracking/repository.interface";
 import type { VideoClassifierClient } from "./classifier";
-import { DiscoveryCandidateEvaluator } from "./evaluator";
+import { DiscoveryCandidateEvaluator, getExcludedCandidateAids } from "./evaluator";
 import { DiscoveryFilterService } from "./filter";
 import { RELATED_DISCOVERY_ENABLED } from "./flags";
 import { RelationExtractor } from "./relationExtractor";
@@ -186,13 +188,13 @@ export class DiscoveryPipelineProcessor {
 				offset,
 				completedQueries,
 				onPage: async (candidates, nextOffset, key) => {
-					const existing = await this.trackingRepo.getTrackings(
+					const excluded = await this.getExcludedCandidateAids(
 						candidates.map((candidate) => candidate.aid)
 					);
-					const tracked = new Set(existing.map((row) => row.aid));
 					let queued = 0;
 					for (const candidate of candidates)
-						if (!tracked.has(candidate.aid)) {
+						if (!excluded.has(candidate.aid)) {
+							excluded.add(candidate.aid);
 							await this.enqueueDetailFetch(
 								candidate.aid,
 								"search",
@@ -360,6 +362,10 @@ export class DiscoveryPipelineProcessor {
 		});
 	}
 
+	private async getExcludedCandidateAids(aids: bigint[]): Promise<Set<bigint>> {
+		return getExcludedCandidateAids(aids, this.trackingRepo, this.discoveryRepo);
+	}
+
 	private async enqueueRelatedCandidates(
 		sourceAid: bigint,
 		related: Parameters<RelationExtractor["extractAndPersist"]>[1]
@@ -368,12 +374,12 @@ export class DiscoveryPipelineProcessor {
 		const extraction = await this.relationExtractor.extractAndPersist(sourceAid, related, now);
 
 		const candidateAids = extraction.candidates.map((c) => c.aid);
-		const existing = await this.trackingRepo.getTrackings(candidateAids);
-		const trackedSet = new Set(existing.map((t) => t.aid));
+		const excluded = await this.getExcludedCandidateAids(candidateAids);
 
 		let queued = 0;
 		for (const cand of extraction.candidates) {
-			if (trackedSet.has(cand.aid)) continue;
+			if (excluded.has(cand.aid)) continue;
+			excluded.add(cand.aid);
 			await this.enqueueDetailFetch(
 				cand.aid,
 				"related",
@@ -420,6 +426,10 @@ export function createDiscoveryWorker(
 		maxDelayMs: 60000,
 	})
 ): CrawlerWorker {
+	const sweepSnapshots = new WeakMap<
+		CrawlerJob<DiscoveryJobData>,
+		{ offset: number; completedCount: number; latest: DiscoveryJobProgress }
+	>();
 	return mq.createWorker<DiscoveryJobData>(
 		DISCOVERY_QUEUE_NAME,
 		async (job) => {
@@ -444,8 +454,15 @@ export function createDiscoveryWorker(
 				queued: 0,
 				updatedAt: new Date().toISOString(),
 			};
+			const snapshot = {
+				offset: job.data.type === "search-sweep" ? (job.data.offset ?? 0) : 0,
+				completedCount: job.data.completedQueries?.length ?? 0,
+				latest,
+			};
+			sweepSnapshots.set(job, snapshot);
 			const report = async (progress: DiscoveryJobProgress) => {
 				latest = progress;
+				snapshot.latest = progress;
 				await job.updateProgress?.(progress);
 			};
 			try {
@@ -495,15 +512,26 @@ export function createDiscoveryWorker(
 						requestedMs: error.delayMs,
 					});
 				stats.recordJobOutcome("discovery", outcome, performance.now() - startedAt);
-				await report({
-					...latest,
-					stage: error instanceof RetryLaterError ? "deferred" : "failed",
-					updatedAt: new Date().toISOString(),
-				});
-				if (error instanceof RetryLaterError) throw error;
+				// Error-path progress/checkpoint writes must run outside the aborted task
+				// context so TaskDeadlineError or task cancellation cannot throw inside catch.
+				await outsideCrawlerTask(() =>
+					report({
+						...latest,
+						stage:
+							error instanceof RetryLaterError || error instanceof TaskDeadlineError
+								? "deferred"
+								: "failed",
+						updatedAt: new Date().toISOString(),
+					})
+				).catch(() => {});
+				if (error instanceof RetryLaterError || isTaskAbortedError(error)) {
+					throw error;
+				}
 				const policy = retryPolicy();
 				const failures = (job.data.failureAttempts ?? 0) + 1;
-				await job.updateData?.({ ...job.data, failureAttempts: failures });
+				await outsideCrawlerTask(async () => {
+					await job.updateData?.({ ...job.data, failureAttempts: failures });
+				});
 				if (failures >= policy.maxAttempts)
 					throw new UnrecoverableError(
 						error instanceof Error ? error.message : String(error)
@@ -513,10 +541,40 @@ export function createDiscoveryWorker(
 					policy.baseDelayMs * 2 ** (failures - 1)
 				);
 				stats.recordDeferral({ reason: "task_retry", requestedMs: delayMs });
-				await report({ ...latest, stage: "deferred", updatedAt: new Date().toISOString() });
+				await outsideCrawlerTask(() =>
+					report({ ...latest, stage: "deferred", updatedAt: new Date().toISOString() })
+				).catch(() => {});
 				throw new RetryLaterError(delayMs, "task_retry");
 			}
 		},
-		{ concurrency }
+		{
+			concurrency,
+			async onDeadline(job) {
+				const snap = sweepSnapshots.get(job);
+				const progressed =
+					job.data.type === "search-sweep" &&
+					snap !== undefined &&
+					((job.data.offset ?? 0) > snap.offset ||
+						(job.data.completedQueries?.length ?? 0) > snap.completedCount);
+				await outsideCrawlerTask(async () => {
+					if (snap) {
+						await job
+							.updateProgress?.({
+								...snap.latest,
+								stage: "deferred",
+								updatedAt: new Date().toISOString(),
+							})
+							.catch(() => {});
+					}
+					if (progressed) return;
+					const policy = retryPolicy();
+					const failures = (job.data.failureAttempts ?? 0) + 1;
+					await job.updateData?.({ ...job.data, failureAttempts: failures });
+					if (failures >= policy.maxAttempts) {
+						throw new UnrecoverableError("Crawler task execution deadline exceeded");
+					}
+				});
+			},
+		}
 	);
 }

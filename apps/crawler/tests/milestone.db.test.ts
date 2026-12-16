@@ -108,7 +108,8 @@ describe("persisted milestone collection", () => {
 		service.configure({ milestoneRetryMs: 100 });
 		try {
 			await mq.connect();
-			createSnapshotBatchWorker(mq, service);
+			const worker = createSnapshotBatchWorker(mq, service);
+			await worker.start?.();
 			await queue.add(
 				"batch",
 				{

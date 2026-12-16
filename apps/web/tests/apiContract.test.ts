@@ -92,6 +92,7 @@ const EXPECTED_ERROR_CODES = [
 	"INVITE_CODE_EXPIRED",
 	"INVITE_CODE_EXHAUSTED",
 	"ROLE_NOT_FOUND",
+	"RATE_LIMIT_ERROR",
 	"NETWORK_ERROR",
 ] as const satisfies readonly ApiErrorCode[];
 
@@ -126,6 +127,7 @@ function errorField(code: ApiErrorCode): AuthField {
 		case "CRAWLER_UNAVAILABLE":
 		case "CRAWLER_REQUEST_FAILED":
 		case "CRAWLER_RATE_LIMITED":
+		case "RATE_LIMIT_ERROR":
 		case "NETWORK_ERROR":
 			return "form";
 	}

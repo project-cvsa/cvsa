@@ -182,15 +182,46 @@ export class CrawlerAdminStatsService {
 			quantiles && quantiles.length > 0 ? quantiles : undefined
 		);
 		const latest = report.latestStates;
-		const [liveQueues, labeling, videoCoverage, modelVersions] = await Promise.all([
-			this.deps.queueCounts?.() ??
-				(async () => {
-					const sampled = readState(
-						latest.get("queues"),
-						z.record(z.string(), CrawlerStatsQueueStateSchema)
-					);
-					return sampled ?? readQueues(this.queues);
-				})(),
+		// Prefer fresh pre-sampled crawler_stats_state rows so dashboard loads do
+		// not trigger full-table percentile scans, IPC calls, or `ps` forks.
+		const FRESH_STATE_MAX_AGE_MS = 90_000;
+		const resolveState = async <T>(
+			item: string,
+			schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
+			loadLive?: () => Promise<T>,
+			fallback?: () => Promise<T> | T
+		): Promise<T | null> => {
+			const row = latest.get(item);
+			const parsed = readState(row, schema);
+			if (
+				row &&
+				parsed !== null &&
+				report.to - row.sampledAt.epochMilliseconds <= FRESH_STATE_MAX_AGE_MS
+			) {
+				return parsed;
+			}
+			if (loadLive) return loadLive();
+			if (parsed !== null) return parsed;
+			return fallback ? await fallback() : null;
+		};
+
+		const [
+			liveQueues,
+			labeling,
+			videoCoverage,
+			modelVersions,
+			currentTracking,
+			currentModel,
+			currentResources,
+			currentExport,
+			currentStrategies,
+		] = await Promise.all([
+			resolveState(
+				"queues",
+				z.record(z.string(), CrawlerStatsQueueStateSchema),
+				this.deps.queueCounts,
+				() => readQueues(this.queues)
+			),
 			this.deps.labeling?.(report.from, report.to) ??
 				this.stateRepository?.labelingState(report.from, report.to) ??
 				Promise.resolve({
@@ -209,27 +240,23 @@ export class CrawlerAdminStatsService {
 			this.stateRepository
 				?.discoveryModelVersions(report.from, report.to)
 				.catch(() => ({})) ?? Promise.resolve({}),
+			resolveState(
+				"tracking",
+				CrawlerStatsTrackingStateSchema,
+				this.deps.trackingState
+					? () => this.deps.trackingState?.(report.to) ?? Promise.resolve(null)
+					: undefined
+			),
+			resolveState("model", CrawlerStatsModelStateSchema, this.deps.modelState),
+			resolveState("resources", CrawlerStatsResourceStateSchema, this.deps.resourceState),
+			resolveState("export", CrawlerStatsExportStateSchema, this.deps.exportState),
+			resolveState(
+				"strategies",
+				z.array(CrawlerStrategyStatusSchema),
+				this.deps.strategies,
+				() => []
+			),
 		]);
-		const [currentTracking, currentModel, currentResources, currentExport, currentStrategies] =
-			await Promise.all([
-				this.deps.trackingState?.(report.to) ??
-					Promise.resolve(
-						readState(latest.get("tracking"), CrawlerStatsTrackingStateSchema)
-					),
-				this.deps.modelState?.() ??
-					Promise.resolve(readState(latest.get("model"), CrawlerStatsModelStateSchema)),
-				this.deps.resourceState?.() ??
-					Promise.resolve(
-						readState(latest.get("resources"), CrawlerStatsResourceStateSchema)
-					),
-				this.deps.exportState?.() ??
-					Promise.resolve(readState(latest.get("export"), CrawlerStatsExportStateSchema)),
-				this.deps.strategies?.() ??
-					Promise.resolve(
-						readState(latest.get("strategies"), z.array(CrawlerStrategyStatusSchema)) ??
-							[]
-					),
-			]);
 		const sampledAt = [...latest.values()]
 			.map((row) => row.sampledAt.epochMilliseconds)
 			.sort((a, b) => b - a)[0];
@@ -288,7 +315,10 @@ export class CrawlerAdminStatsService {
 				sampledAt: sampledAt === undefined ? null : new Date(sampledAt).toISOString(),
 				stale: sampledAt === undefined || Date.now() - sampledAt > 60_000,
 				queues: Object.fromEntries(
-					Object.entries(liveQueues).map(([name, counts]) => [name, queueState(counts)])
+					Object.entries(liveQueues ?? {}).map(([name, counts]) => [
+						name,
+						queueState(counts),
+					])
 				),
 				tracking: trackingState(currentTracking),
 				model: modelState(
@@ -307,7 +337,7 @@ export class CrawlerAdminStatsService {
 				),
 				resources: resourceState(currentResources),
 				export: exportState(currentExport),
-				strategies: currentStrategies.map(strategyState),
+				strategies: (currentStrategies ?? []).map(strategyState),
 			},
 			discovery: {
 				byChannel: report.minutes.discovery,

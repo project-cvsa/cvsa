@@ -61,12 +61,15 @@ export interface CrawlerQueue<T> {
 export interface CrawlerWorker {
 	setTaskTimeout?: (timeoutMs: number) => void;
 	setConcurrency?: (concurrency: number) => void;
+	start?(): Promise<void>;
 	close(): Promise<void>;
 }
 
 export interface CrawlerMq {
 	setOperationTimeout?: (timeoutMs: number) => void;
 	connect(): Promise<void>;
+	startWorkers?(): Promise<void>;
+	closeWorkers?(): Promise<void>;
 	createQueue<T>(name: string, options?: JobsOptions): CrawlerQueue<T>;
 	createWorker<T>(
 		name: string,
@@ -120,6 +123,15 @@ export interface CrawlerRuntimeDependencies {
 	/** Loads persisted runtime configuration (discovery filter) before polling starts. */
 	discoveryFilter?: {
 		initialize(): Promise<void>;
+	};
+	bilibiliClient?: {
+		start(): Promise<void>;
+		stop(): Promise<void>;
+	};
+	metadataRefresh?: {
+		start(): void;
+		stop(): void;
+		close?(): Promise<void>;
 	};
 	statsCollector?: {
 		startPeriodicFlush(intervalMs?: number): void;

@@ -312,14 +312,17 @@ export class LocalAkariClassifier {
 			throw new Error("Embedding session or tokenizer is not initialized");
 		}
 
+		const MAX_CHANNEL_TOKENS = 512;
 		const encoded = await this.tokenizer(texts, {
 			add_special_tokens: false,
 			return_tensor: false,
+			truncation: true,
+			max_length: MAX_CHANNEL_TOKENS,
 		});
 
 		const rawIds = encoded.input_ids;
 		const tokenRows: number[][] = rawIds.map((row) =>
-			Array.isArray(row) && row.length > 0 ? row : [0]
+			Array.isArray(row) && row.length > 0 ? row.slice(0, MAX_CHANNEL_TOKENS) : [0]
 		);
 
 		const offsets: number[] = [0];
@@ -331,25 +334,37 @@ export class LocalAkariClassifier {
 
 		const flattenedInputIds = tokenRows.flat();
 
-		const inputs: Record<string, ort.Tensor> = {
-			input_ids: new ort.Tensor(
-				"int64",
-				BigInt64Array.from(flattenedInputIds, (id) => BigInt(id)),
-				[flattenedInputIds.length]
-			),
-			offsets: new ort.Tensor(
-				"int64",
-				BigInt64Array.from(offsets, (offset) => BigInt(offset)),
-				[offsets.length]
-			),
-		};
+		const inputIdsTensor = new ort.Tensor(
+			"int64",
+			BigInt64Array.from(flattenedInputIds, (id) => BigInt(id)),
+			[flattenedInputIds.length]
+		);
+		const offsetsTensor = new ort.Tensor(
+			"int64",
+			BigInt64Array.from(offsets, (offset) => BigInt(offset)),
+			[offsets.length]
+		);
 
-		const outputs = await this.embeddingSession.run(inputs);
-		const embeddingTensor = outputs.embeddings ?? Object.values(outputs)[0];
-		if (!embeddingTensor) {
-			throw new Error("Embedding ONNX model returned no output tensor");
+		let outputs: ort.InferenceSession.OnnxValueMapType | undefined;
+		try {
+			outputs = await this.embeddingSession.run({
+				input_ids: inputIdsTensor,
+				offsets: offsetsTensor,
+			});
+			const embeddingTensor = outputs.embeddings ?? Object.values(outputs)[0];
+			if (!embeddingTensor) {
+				throw new Error("Embedding ONNX model returned no output tensor");
+			}
+			return Float32Array.from(readFloat32Tensor(embeddingTensor));
+		} finally {
+			inputIdsTensor.dispose();
+			offsetsTensor.dispose();
+			if (outputs) {
+				for (const tensor of Object.values(outputs)) {
+					tensor.dispose();
+				}
+			}
 		}
-		return Float32Array.from(readFloat32Tensor(embeddingTensor));
 	}
 
 	private async runClassification(embeddings: Float32Array): Promise<number[]> {
@@ -368,12 +383,22 @@ export class LocalAkariClassifier {
 			CLASSIFIER_CHANNELS,
 			EMBEDDING_DIMENSION,
 		]);
-		const outputs = await this.classifierSession.run({ channel_features: inputTensor });
-		const logitsTensor = outputs.logits ?? Object.values(outputs)[0];
-		if (!logitsTensor) {
-			throw new Error("Classifier ONNX model returned no logits tensor");
+		let outputs: ort.InferenceSession.OnnxValueMapType | undefined;
+		try {
+			outputs = await this.classifierSession.run({ channel_features: inputTensor });
+			const logitsTensor = outputs.logits ?? Object.values(outputs)[0];
+			if (!logitsTensor) {
+				throw new Error("Classifier ONNX model returned no logits tensor");
+			}
+			return softmax(readFloat32Tensor(logitsTensor));
+		} finally {
+			inputTensor.dispose();
+			if (outputs) {
+				for (const tensor of Object.values(outputs)) {
+					tensor.dispose();
+				}
+			}
 		}
-		return softmax(readFloat32Tensor(logitsTensor));
 	}
 
 	async classify(input: AkariClassificationInput): Promise<AkariPrediction | null> {

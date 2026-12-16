@@ -735,3 +735,54 @@ test("CrawlerStatsRepository.saveMinutes persists batches and deduplicates hour 
 			.where(eq(crawlerStatsHourPending.sourceId, sourceId));
 	}
 });
+
+test("TrackingRepository.updateSchedules enforces CAS lease checks and preserves omitted fields while clearing explicit nulls", async () => {
+	const matchingAid = aid(95);
+	const staleAid = aid(96);
+	const lease = instant(60_000);
+	const wrongLease = instant(120_000);
+
+	await tracking.upsertTracking({
+		aid: matchingAid,
+		state: "milestone",
+		priority: 1,
+		nextSnapshotAt: instant(0),
+		leaseUntil: lease,
+		lastViews: 500,
+		lastError: "transient",
+	});
+	await tracking.upsertTracking({
+		aid: staleAid,
+		state: "regular",
+		priority: 2,
+		nextSnapshotAt: instant(0),
+		leaseUntil: lease,
+		lastViews: 600,
+		lastError: "keep-me",
+	});
+
+	await tracking.updateSchedules([
+		{
+			aid: matchingAid,
+			update: { lastViews: 750, leaseUntil: null, lastError: null },
+			expectedLeaseUntil: lease,
+		},
+		{
+			aid: staleAid,
+			update: { lastViews: 999, leaseUntil: null, lastError: null },
+			expectedLeaseUntil: wrongLease,
+		},
+	]);
+
+	const updated = await tracking.getTracking(matchingAid);
+	expect(updated?.state).toBe("milestone");
+	expect(updated?.priority).toBe(1);
+	expect(updated?.lastViews).toBe(750);
+	expect(updated?.leaseUntil).toBeNull();
+	expect(updated?.lastError).toBeNull();
+
+	const untouched = await tracking.getTracking(staleAid);
+	expect(untouched?.lastViews).toBe(600);
+	expect(untouched?.leaseUntil?.epochMilliseconds).toBe(lease.epochMilliseconds);
+	expect(untouched?.lastError).toBe("keep-me");
+});

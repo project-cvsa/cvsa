@@ -406,7 +406,7 @@ networkRuntime.onExecutionChange((config) => {
 	snapshotService.configure(config.tracking);
 });
 
-const baseCrawlerRuntime = createCrawlerRuntime({
+export const crawlerRuntime = createCrawlerRuntime({
 	mq: crawlerMq,
 	snapshotDb: crawlerSnapshotDb,
 	metrics: createCrawlerMetrics(),
@@ -415,16 +415,12 @@ const baseCrawlerRuntime = createCrawlerRuntime({
 		startPolling: () => networkRuntime.startPolling(),
 		stopPolling: () => networkRuntime.stopPolling(),
 		async close() {
-			try {
-				await milestoneMaintenance.worker.close();
-				await metadataRefreshScheduler.close();
-			} finally {
-				await bilibiliClient.stop();
-				videoClassifierClient.close();
-				await networkRuntime.close();
-			}
+			videoClassifierClient.close();
+			await networkRuntime.close();
 		},
 	},
+	bilibiliClient,
+	metadataRefresh: metadataRefreshScheduler,
 	dispatcher: trackingDispatcher,
 	worker: snapshotBatchWorker,
 	discoveryWorker,
@@ -433,21 +429,3 @@ const baseCrawlerRuntime = createCrawlerRuntime({
 	statsCollector,
 	observability: crawlerObservability,
 });
-
-/**
- * Adds the metadata-refresh loop to the shared crawler lifecycle.
- *
- * The loop is intentionally started after the runtime is fully connected and
- * stopped before the database/queue handles are torn down.
- */
-export const crawlerRuntime = {
-	async start(): Promise<void> {
-		await baseCrawlerRuntime.start();
-		await bilibiliClient.start();
-		metadataRefreshScheduler.start();
-	},
-	async shutdown(): Promise<void> {
-		metadataRefreshScheduler.stop();
-		await baseCrawlerRuntime.shutdown();
-	},
-};

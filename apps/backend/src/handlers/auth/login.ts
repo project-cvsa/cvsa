@@ -10,39 +10,55 @@ import {
 } from "@cvsa/authentication";
 import { applySessionCookie } from "@/common/auth/sessionCookie";
 import { traceTask } from "@/common/trace";
+import { createRateLimitMiddleware, type RateLimitOptions } from "@/middlewares/rateLimit";
 
-export const loginHandler = new Elysia().use(ip()).post(
-	"/session",
-	async ({ body, status, headers, cookie, ip }) => {
-		const userAgent = headers["user-agent"] ?? null;
+const DEFAULT_LOGIN_RATE_LIMIT: RateLimitOptions = {
+	name: "loginRateLimit",
+	keyPrefix: "auth:login",
+	max: 10,
+	windowMs: 60_000,
+	skipInTest: true,
+};
 
-		const { user, token } = await traceTask("auth.signIn", async () => {
-			return await userService.login(body, {
-				ipAddress: ip,
-				userAgent,
-			});
-		});
+export function createLoginHandler(rateLimitOverrides?: Partial<RateLimitOptions>) {
+	return new Elysia()
+		.use(ip())
+		.use(createRateLimitMiddleware({ ...DEFAULT_LOGIN_RATE_LIMIT, ...rateLimitOverrides }))
+		.post(
+			"/session",
+			async ({ body, status, headers, cookie, ip }) => {
+				const userAgent = headers["user-agent"] ?? null;
 
-		await applySessionCookie(cookie, token);
+				const { user, token } = await traceTask("auth.signIn", async () => {
+					return await userService.login(body, {
+						ipAddress: ip,
+						userAgent,
+					});
+				});
 
-		const userInfo = userToLoginUserInfoDto(user, token);
-		const response = toLoginResponse(userInfo);
+				await applySessionCookie(cookie, token);
 
-		return status(200, response);
-	},
-	{
-		body: LoginRequestSchema,
-		detail: {
-			summary: "User Login",
-			description:
-				"Authenticate an existing user with email and password credentials. Returns user info and sets an httpOnly authentication cookie.",
-		},
-		response: {
-			200: LoginResponseSchema,
-			401: ErrorResponseSchema,
-			422: ErrorResponseSchema,
-			429: ErrorResponseSchema,
-			500: ErrorResponseSchema,
-		},
-	}
-);
+				const userInfo = userToLoginUserInfoDto(user, token);
+				const response = toLoginResponse(userInfo);
+
+				return status(200, response);
+			},
+			{
+				body: LoginRequestSchema,
+				detail: {
+					summary: "User Login",
+					description:
+						"Authenticate an existing user with email and password credentials. Returns user info and sets an httpOnly authentication cookie.",
+				},
+				response: {
+					200: LoginResponseSchema,
+					401: ErrorResponseSchema,
+					422: ErrorResponseSchema,
+					429: ErrorResponseSchema,
+					500: ErrorResponseSchema,
+				},
+			}
+		);
+}
+
+export const loginHandler = createLoginHandler();

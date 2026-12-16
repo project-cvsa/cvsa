@@ -3,6 +3,7 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CommandError, DeploymentService, dockerLogin } from "../src/deploymentService";
+import { createDeployFetchHandler, MAX_BODY_BYTES } from "../src/index";
 const roots: string[] = [];
 const originalGhcrUser = process.env.GHCR_USERNAME;
 const originalGhcrToken = process.env.GHCR_PULL_TOKEN;
@@ -226,4 +227,104 @@ exit 0
 	expect(state?.exitCode).toBe(18);
 	expect(state?.error).toContain("docker compose pull failed (exit 18)");
 	expect(state?.error).toContain("unauthorized: authentication required");
+});
+
+test("handles empty and comment-only docker-compose.override.yml", async () => {
+	for (const content of ["", "# comment-only override\n\n"]) {
+		const root = await mkdtemp(join(tmpdir(), "cvsa-empty-override-"));
+		roots.push(root);
+		await Bun.write(join(root, "docker-compose.override.yml"), content);
+		const service = new DeploymentService(
+			root,
+			async () => {},
+			async () => {}
+		);
+		await service.initialize();
+		const state = service.start({ tag: "sha-abcdef123456", services: ["web"] });
+		for (let i = 0; i < 100 && state?.status === "deploying"; i++) await Bun.sleep(5);
+		expect(state?.status).toBe("success");
+		const overrideText = await Bun.file(join(root, "docker-compose.override.yml")).text();
+		expect(overrideText).toContain("cvsa-web:sha-abcdef123456");
+	}
+});
+
+test("removes .deploy.candidate.json after both successful and failed deploys", async () => {
+	const ok = await fixture(false);
+	expect(ok.state?.status).toBe("success");
+	expect(await Bun.file(join(ok.root, ".deploy.candidate.json")).exists()).toBe(false);
+
+	const failed = await fixture(true);
+	expect(failed.state?.status).toBe("failed");
+	expect(await Bun.file(join(failed.root, ".deploy.candidate.json")).exists()).toBe(false);
+});
+
+test("times out hung docker compose commands and releases the active deploy lock", async () => {
+	const root = await mkdtemp(join(tmpdir(), "cvsa-compose-timeout-"));
+	const binDir = await mkdtemp(join(tmpdir(), "cvsa-compose-timeout-bin-"));
+	roots.push(root, binDir);
+	delete process.env.GHCR_USERNAME;
+	delete process.env.GHCR_PULL_TOKEN;
+
+	const dockerPath = join(binDir, "docker");
+	await Bun.write(
+		dockerPath,
+		`#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "pull" ]; then
+    sleep 2
+    exit 0
+  fi
+done
+exit 0
+`
+	);
+	await chmod(dockerPath, 0o755);
+
+	const service = new DeploymentService(root, undefined, async () => {}, undefined, dockerPath, {
+		composePullMs: 150,
+		gitPullMs: 500,
+	});
+	await service.initialize();
+	const first = service.start({ tag: "sha-123456789abc", services: ["web"] });
+	for (let i = 0; i < 200 && first?.status === "deploying"; i++) await Bun.sleep(10);
+	expect(first?.status).toBe("failed");
+	expect(first?.exitCode).toBe(124);
+	expect(first?.error).toContain("docker compose pull timed out");
+	expect(await Bun.file(join(root, ".deploy.candidate.json")).exists()).toBe(false);
+
+	const second = service.start({ tag: "sha-abcdef123456", services: ["web"] });
+	expect(second).toBeDefined();
+	for (let i = 0; i < 200 && second?.status === "deploying"; i++) await Bun.sleep(10);
+});
+
+test("webhook enforces 16384 byte limit on Content-Length and UTF-8 body size", async () => {
+	const root = await mkdtemp(join(tmpdir(), "cvsa-webhook-limit-"));
+	roots.push(root);
+	const service = new DeploymentService(
+		root,
+		async () => {},
+		async () => {}
+	);
+	const handler = createDeployFetchHandler(service, "test-secret");
+	const authHeader = { authorization: "Bearer test-secret" };
+
+	const oversizedHeaderReq = new Request("http://127.0.0.1/deploy", {
+		method: "POST",
+		headers: { ...authHeader, "content-length": String(MAX_BODY_BYTES + 1) },
+		body: "{}",
+	});
+	const headerRes = await handler(oversizedHeaderReq);
+	expect(headerRes.status).toBe(413);
+
+	// 6000 CJK chars => text.length (6000) <= 16384, but UTF-8 byte length (18000+) > 16384.
+	const multibyteBody = JSON.stringify({ tag: "sha-123456789abc", note: "中".repeat(6000) });
+	expect(multibyteBody.length).toBeLessThanOrEqual(MAX_BODY_BYTES);
+	expect(Buffer.byteLength(multibyteBody, "utf8")).toBeGreaterThan(MAX_BODY_BYTES);
+	const utf8Req = new Request("http://127.0.0.1/deploy", {
+		method: "POST",
+		headers: authHeader,
+		body: multibyteBody,
+	});
+	const utf8Res = await handler(utf8Req);
+	expect(utf8Res.status).toBe(413);
 });

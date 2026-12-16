@@ -164,6 +164,7 @@ test("search survives worker replacement with persisted progress and no missing 
 	let worker = createDiscoveryWorker(scopedMq, processor(), 1);
 	try {
 		await mq.connect();
+		await worker.start?.();
 		await queue.add(
 			"search",
 			{
@@ -178,6 +179,7 @@ test("search survives worker replacement with persisted progress and no missing 
 		);
 		await worker.close();
 		worker = createDiscoveryWorker(scopedMq, processor(), 1);
+		await worker.start?.();
 		await waitUntil(async () => {
 			const counts = await queue.getJobCounts();
 			if (counts.failed) throw new Error("Search job failed instead of resuming");
@@ -251,6 +253,8 @@ test("a timed-out worker cannot submit a late write through the real repository"
 	);
 	worker.setTaskTimeout?.(30);
 	try {
+		await mq.connect();
+		await worker.start?.();
 		await repository.deleteTracking(target);
 		await queue.add("late-write", {}, { attempts: 1 });
 		await waitUntil(async () => (await queue.getJobCounts()).failed === 1, "task timeout");

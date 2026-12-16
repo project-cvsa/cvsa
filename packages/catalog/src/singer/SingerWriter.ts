@@ -12,6 +12,7 @@ import type { Principal } from "@cvsa/authentication";
 import { AppError } from "@cvsa/contracts";
 import type { ICatalogCache } from "../cache";
 import { recordOutboxEvent } from "../outbox";
+import { withPgErrorMapping } from "../pgErrors";
 import {
 	assertCanCreateSinger,
 	assertCanDeleteSinger,
@@ -26,19 +27,25 @@ export class SingerWriter {
 	) {}
 
 	async create(actor: Principal, input: CreateSingerInput): Promise<Singer> {
-		return this.db.transaction((tx) => this.createInTransaction(tx, actor, input));
+		return withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.createInTransaction(tx, actor, input))
+		);
 	}
 
 	async update(actor: Principal, id: SingerId, input: UpdateSingerInput): Promise<Singer> {
-		const updated = await this.db.transaction((tx) =>
-			this.updateInTransaction(tx, actor, id, input)
+		const { record, changed } = await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.updateInTransaction(tx, actor, id, input))
 		);
-		await this.invalidateCache(id);
-		return updated;
+		if (changed) {
+			await this.invalidateCache(id);
+		}
+		return record;
 	}
 
 	async delete(actor: Principal, id: SingerId): Promise<void> {
-		await this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id));
+		await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id))
+		);
 		await this.invalidateCache(id);
 	}
 
@@ -73,9 +80,9 @@ export class SingerWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "Singer",
+			aggregateType: "singer",
 			aggregateId: created.id,
-			eventType: "SingerCreated",
+			eventType: "singer.created",
 			payload: toJson(created),
 		});
 
@@ -87,7 +94,7 @@ export class SingerWriter {
 		actor: Principal,
 		id: SingerId,
 		input: UpdateSingerInput
-	): Promise<Singer> {
+	): Promise<{ record: Singer; changed: boolean }> {
 		assertCanUpdateSinger(actor);
 
 		const [existing] = await tx
@@ -99,18 +106,34 @@ export class SingerWriter {
 			throw new AppError("error.singer.notfound", "NOT_FOUND", 404);
 		}
 
+		const updateData: {
+			name?: string | null;
+			avatarUrl?: string | null;
+			language?: string;
+			localizedNames?: ReturnType<typeof toJson> | null;
+			description?: string | null;
+			localizedDescriptions?: ReturnType<typeof toJson> | null;
+		} = {};
+		if (input.name !== undefined) updateData.name = input.name;
+		if (input.avatarUrl !== undefined) updateData.avatarUrl = input.avatarUrl;
+		if (input.language !== undefined) updateData.language = input.language;
+		if (input.localizedNames !== undefined) {
+			updateData.localizedNames =
+				input.localizedNames === null ? null : toJson(input.localizedNames);
+		}
+		if (input.description !== undefined) updateData.description = input.description;
+		if (input.localizedDescriptions !== undefined) {
+			updateData.localizedDescriptions =
+				input.localizedDescriptions === null ? null : toJson(input.localizedDescriptions);
+		}
+
+		if (Object.keys(updateData).length === 0) {
+			return { record: existing, changed: false };
+		}
+
 		const [updated] = await tx
 			.update(singer)
-			.set({
-				name: input.name,
-				avatarUrl: input.avatarUrl,
-				language: input.language,
-				localizedNames: input.localizedNames ? toJson(input.localizedNames) : undefined,
-				description: input.description,
-				localizedDescriptions: input.localizedDescriptions
-					? toJson(input.localizedDescriptions)
-					: undefined,
-			})
+			.set(updateData)
 			.where(eq(singer.id, id))
 			.returning();
 
@@ -128,13 +151,13 @@ export class SingerWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "Singer",
+			aggregateType: "singer",
 			aggregateId: id,
-			eventType: "SingerUpdated",
+			eventType: "singer.updated",
 			payload: toJson(updated),
 		});
 
-		return updated;
+		return { record: updated, changed: true };
 	}
 
 	private async deleteInTransaction(tx: TxClient, actor: Principal, id: SingerId): Promise<void> {
@@ -160,9 +183,9 @@ export class SingerWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "Singer",
+			aggregateType: "singer",
 			aggregateId: id,
-			eventType: "SingerDeleted",
+			eventType: "singer.deleted",
 			payload: { id },
 		});
 	}

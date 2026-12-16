@@ -12,6 +12,7 @@ import type { Principal } from "@cvsa/authentication";
 import { AppError } from "@cvsa/contracts";
 import type { ICatalogCache } from "../cache";
 import { recordOutboxEvent } from "../outbox";
+import { withPgErrorMapping } from "../pgErrors";
 import {
 	assertCanCreateArtist,
 	assertCanDeleteArtist,
@@ -26,19 +27,25 @@ export class ArtistWriter {
 	) {}
 
 	async create(actor: Principal, input: CreateArtistInput): Promise<Artist> {
-		return this.db.transaction((tx) => this.createInTransaction(tx, actor, input));
+		return withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.createInTransaction(tx, actor, input))
+		);
 	}
 
 	async update(actor: Principal, id: ArtistId, input: UpdateArtistInput): Promise<Artist> {
-		const updated = await this.db.transaction((tx) =>
-			this.updateInTransaction(tx, actor, id, input)
+		const { record, changed } = await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.updateInTransaction(tx, actor, id, input))
 		);
-		await this.invalidateCache(id);
-		return updated;
+		if (changed) {
+			await this.invalidateCache(id);
+		}
+		return record;
 	}
 
 	async delete(actor: Principal, id: ArtistId): Promise<void> {
-		await this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id));
+		await withPgErrorMapping(() =>
+			this.db.transaction((tx) => this.deleteInTransaction(tx, actor, id))
+		);
 		await this.invalidateCache(id);
 	}
 
@@ -74,9 +81,9 @@ export class ArtistWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "Artist",
+			aggregateType: "artist",
 			aggregateId: created.id,
-			eventType: "ArtistCreated",
+			eventType: "artist.created",
 			payload: toJson(created),
 		});
 
@@ -88,7 +95,7 @@ export class ArtistWriter {
 		actor: Principal,
 		id: ArtistId,
 		input: UpdateArtistInput
-	): Promise<Artist> {
+	): Promise<{ record: Artist; changed: boolean }> {
 		assertCanUpdateArtist(actor);
 
 		const [existing] = await tx
@@ -100,19 +107,36 @@ export class ArtistWriter {
 			throw new AppError("error.artist.notfound", "NOT_FOUND", 404);
 		}
 
+		const updateData: {
+			name?: string | null;
+			localizedNames?: ReturnType<typeof toJson> | null;
+			language?: string;
+			aliases?: string[];
+			description?: string | null;
+			localizedDescriptions?: ReturnType<typeof toJson> | null;
+			userId?: string | null;
+		} = {};
+		if (input.name !== undefined) updateData.name = input.name;
+		if (input.localizedNames !== undefined) {
+			updateData.localizedNames =
+				input.localizedNames === null ? null : toJson(input.localizedNames);
+		}
+		if (input.language !== undefined) updateData.language = input.language;
+		if (input.aliases !== undefined) updateData.aliases = input.aliases;
+		if (input.description !== undefined) updateData.description = input.description;
+		if (input.localizedDescriptions !== undefined) {
+			updateData.localizedDescriptions =
+				input.localizedDescriptions === null ? null : toJson(input.localizedDescriptions);
+		}
+		if (input.userId !== undefined) updateData.userId = input.userId;
+
+		if (Object.keys(updateData).length === 0) {
+			return { record: existing, changed: false };
+		}
+
 		const [updated] = await tx
 			.update(artist)
-			.set({
-				name: input.name,
-				localizedNames: input.localizedNames ? toJson(input.localizedNames) : undefined,
-				language: input.language,
-				aliases: input.aliases,
-				description: input.description,
-				localizedDescriptions: input.localizedDescriptions
-					? toJson(input.localizedDescriptions)
-					: undefined,
-				userId: input.userId,
-			})
+			.set(updateData)
 			.where(eq(artist.id, id))
 			.returning();
 
@@ -130,13 +154,13 @@ export class ArtistWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "Artist",
+			aggregateType: "artist",
 			aggregateId: id,
-			eventType: "ArtistUpdated",
+			eventType: "artist.updated",
 			payload: toJson(updated),
 		});
 
-		return updated;
+		return { record: updated, changed: true };
 	}
 
 	private async deleteInTransaction(tx: TxClient, actor: Principal, id: ArtistId): Promise<void> {
@@ -162,9 +186,9 @@ export class ArtistWriter {
 		});
 
 		await recordOutboxEvent(tx, {
-			aggregateType: "Artist",
+			aggregateType: "artist",
 			aggregateId: id,
-			eventType: "ArtistDeleted",
+			eventType: "artist.deleted",
 			payload: { id },
 		});
 	}

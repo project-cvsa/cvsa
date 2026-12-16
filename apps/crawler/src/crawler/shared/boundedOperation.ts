@@ -14,6 +14,14 @@ export class OperationCancelledError extends Error {
 	}
 }
 
+export function isTaskAbortedError(error: unknown): boolean {
+	return (
+		error instanceof TaskDeadlineError ||
+		error instanceof OperationCancelledError ||
+		Boolean(getTaskSignal()?.aborted)
+	);
+}
+
 export async function boundedOperation<T>(
 	work: () => Promise<T>,
 	timeoutMs: number,
@@ -36,8 +44,13 @@ export async function boundedOperation<T>(
 		};
 		signal?.addEventListener("abort", onAbort, { once: true });
 	});
+	deadline.catch(() => {});
 	try {
-		return await Promise.race([work(), deadline]);
+		const pending = work();
+		// Prevent unhandled rejections if the deadline wins the race and `pending`
+		// settles later with an error.
+		pending.catch(() => {});
+		return await Promise.race([pending, deadline]);
 	} finally {
 		if (timer) clearTimeout(timer);
 		signal?.removeEventListener("abort", onAbort);

@@ -6,8 +6,8 @@ Load `deploy-and-ops` and `verify-and-test`, and read [CI/CD & Deployment](../..
 
 ## Boundaries & Invariants
 
-- **Webhook auth & fail-closed planner**: Enforce the 16 KB body limit, constant-time `timingSafeEqual` verification against `DEPLOY_WEBHOOK_SECRET`, and `DeployRequestSchema`. Keep `src/plan.ts` fail-closed on unknown paths, cascading `crawler -> backend -> web` and treating `locale/` or root config changes as affecting all services.
-- **Atomic Compose lifecycle**: Reject concurrent deploys (`409`), write `.deploy.state.json` and `.deploy.candidate.json` atomically (`.tmp` + `rename`), validate Compose before `pull` / `up -d --no-deps --no-build --wait`, and deep-merge `docker-compose.override.yml` only after healthy startup while preserving `signoz-net`.
+- **Webhook auth & fail-closed planner**: Enforce the 16 KB body limit, constant-time `timingSafeEqual` verification against `DEPLOY_WEBHOOK_SECRET`, and `DeployRequestSchema`. Keep `src/plan.ts` fail-closed on unknown paths, cascading `crawler -> backend -> web` and `embedding -> backend -> web` and treating `locale/` or root config changes as affecting all services.
+- **Atomic Compose lifecycle**: Reject concurrent deploys (`409`), write `.deploy.state.json` and `.deploy.candidate.json` atomically (`.tmp` + `rename`), validate Compose before `pull` / `up -d --no-deps --no-build --wait`, deep-merge `docker-compose.override.yml` only after healthy startup while preserving `signoz-net`, and remove `.deploy.candidate.json` in `finally`.
 - **Read-only `.env` & minimal PG defaults**: Treat `.env` as read-only and never log secrets or registry credentials. Keep PostgreSQL/TimescaleDB Compose defaults minimal rather than injecting speculative server tuning flags.
 
 ## Verification

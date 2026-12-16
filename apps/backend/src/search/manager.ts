@@ -4,7 +4,78 @@ import { INDEX_SETTINGS } from "./config";
 import { deepEqualUnordered } from "./deepEqualUnordered";
 import { appLogger } from "@cvsa/logger";
 
+const ORDERED_SETTING_KEYS: ReadonlySet<string> = new Set(["rankingRules", "searchableAttributes"]);
+
+function deepEqualOrdered(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (Array.isArray(a) && Array.isArray(b)) {
+		if (a.length !== b.length) return false;
+		for (let i = 0; i < a.length; i++) {
+			if (!deepEqualOrdered(a[i], b[i])) return false;
+		}
+		return true;
+	}
+	if (
+		a !== null &&
+		b !== null &&
+		typeof a === "object" &&
+		typeof b === "object" &&
+		!Array.isArray(a) &&
+		!Array.isArray(b)
+	) {
+		const entriesA = Object.entries(a);
+		const entriesB = Object.entries(b);
+		if (entriesA.length !== entriesB.length) return false;
+		const mapB = new Map(entriesB);
+		for (const [k, v] of entriesA) {
+			if (!mapB.has(k) || !deepEqualOrdered(v, mapB.get(k))) return false;
+		}
+		return true;
+	}
+	return false;
+}
+
+export function areIndexSettingsEqual(expected: Settings, current: Settings): boolean {
+	const currentMap = new Map<string, unknown>(Object.entries(current));
+	for (const [key, expectedValue] of Object.entries(expected)) {
+		const actualValue = currentMap.get(key);
+		const matches = ORDERED_SETTING_KEYS.has(key)
+			? deepEqualOrdered(expectedValue, actualValue)
+			: deepEqualUnordered(expectedValue, actualValue);
+		if (!matches) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function isIndexNotFoundError(error: unknown): boolean {
+	let current: unknown = error;
+	for (let depth = 0; depth < 3 && current && typeof current === "object"; depth++) {
+		if ("code" in current && current.code === "index_not_found") {
+			return true;
+		}
+		current = "cause" in current ? current.cause : undefined;
+	}
+	return false;
+}
+
+function assertTaskSucceeded(
+	task: { uid: number; status: string; error?: { message?: string } | null },
+	operation: string
+): void {
+	if (task.status !== "succeeded") {
+		throw new Error(
+			`MeiliSearch task ${task.uid} (${operation}) failed with status ${task.status}: ${task.error?.message ?? "unknown error"}`
+		);
+	}
+}
+
 export class SearchManager {
+	private initPromise: Promise<void> | undefined;
+	private readonly configuredIndexes = new Set<string>();
+	private readonly pendingIndexSettings = new Map<string, Promise<void>>();
+
 	private constructor(
 		private client?: MeiliSearch,
 		private adminClient?: MeiliSearch
@@ -28,40 +99,63 @@ export class SearchManager {
 	}
 
 	/**
-	 * Attempts to initialize the MeiliSearch clients.
+	 * Attempts to initialize the MeiliSearch clients using a single-flight promise
+	 * so concurrent callers do not duplicate key discovery or settings sync.
 	 * Safe to call multiple times - will retry if previous initialization failed.
 	 */
-	private async initializeClients(): Promise<void> {
+	private initializeClients(): Promise<void> {
+		if (this.initPromise) {
+			return this.initPromise;
+		}
 		if (this.client !== undefined && this.adminClient !== undefined) {
-			return;
+			return Promise.resolve();
 		}
 
-		try {
-			const masterClient = new MeiliSearch({
-				host: env.MEILI_API_URL,
-				apiKey: env.MEILI_MASTER_KEY,
-			});
-			const adminKey = await SearchManager.getAdminKey(masterClient);
-			const searchKey = await SearchManager.getSearchKey(masterClient);
-			this.client = new MeiliSearch({
-				host: env.MEILI_API_URL,
-				apiKey: searchKey,
-			});
-			this.adminClient = new MeiliSearch({
-				host: env.MEILI_API_URL,
-				apiKey: adminKey,
-			});
-			await this.syncAllSettings();
-		} catch (e) {
-			appLogger.warn("Cannot initialize SearchManager clients.");
-			appLogger.error(Bun.inspect(e));
-		}
+		const promise = (async () => {
+			try {
+				const masterClient = new MeiliSearch({
+					host: env.MEILI_API_URL,
+					apiKey: env.MEILI_MASTER_KEY,
+				});
+				const adminKey = await SearchManager.getAdminKey(masterClient);
+				const searchKey = await SearchManager.getSearchKey(masterClient);
+				const nextSearchClient = new MeiliSearch({
+					host: env.MEILI_API_URL,
+					apiKey: searchKey,
+				});
+				const nextAdminClient = new MeiliSearch({
+					host: env.MEILI_API_URL,
+					apiKey: adminKey,
+				});
+				await this.syncAllSettingsForClient(nextAdminClient);
+				this.client = nextSearchClient;
+				this.adminClient = nextAdminClient;
+			} catch (e) {
+				this.client = undefined;
+				this.adminClient = undefined;
+				appLogger.warn("Cannot initialize SearchManager clients.");
+				appLogger.error(Bun.inspect(e));
+			} finally {
+				this.initPromise = undefined;
+			}
+		})();
+
+		this.initPromise = promise;
+		return promise;
 	}
 
-	private ensureInitialized(): void {
+	private requireAdminClient(): MeiliSearch {
 		if (this.client === undefined || this.adminClient === undefined) {
 			throw new Error("SearchManager not initialized");
 		}
+		return this.adminClient;
+	}
+
+	private requireSearchClient(): MeiliSearch {
+		if (this.client === undefined || this.adminClient === undefined) {
+			throw new Error("SearchManager not initialized");
+		}
+		return this.client;
 	}
 
 	private static async getOrCreateKey(
@@ -111,8 +205,7 @@ export class SearchManager {
 	 */
 	public async waitForTask(taskUid: number) {
 		await this.initializeClients();
-		this.ensureInitialized();
-		const adminClient = this.adminClient as MeiliSearch;
+		const adminClient = this.requireAdminClient();
 		return await adminClient.tasks.waitForTask(taskUid, {
 			timeout: 10000,
 			interval: 100,
@@ -126,8 +219,7 @@ export class SearchManager {
 	 */
 	public async getTask(taskUid: number) {
 		await this.initializeClients();
-		this.ensureInitialized();
-		const adminClient = this.adminClient as MeiliSearch;
+		const adminClient = this.requireAdminClient();
 		return await adminClient.tasks.getTask(taskUid);
 	}
 
@@ -139,8 +231,7 @@ export class SearchManager {
 	 */
 	public async getAdminIndex<T extends RecordAny = RecordAny>(indexName: string) {
 		await this.initializeClients();
-		this.ensureInitialized();
-		const adminClient = this.adminClient as MeiliSearch;
+		const adminClient = this.requireAdminClient();
 		return adminClient.index<T>(indexName);
 	}
 
@@ -152,8 +243,7 @@ export class SearchManager {
 	 */
 	public async getSearchIndex<T extends RecordAny = RecordAny>(indexName: string) {
 		await this.initializeClients();
-		this.ensureInitialized();
-		const client = this.client as MeiliSearch;
+		const client = this.requireSearchClient();
 		return client.index<T>(indexName);
 	}
 
@@ -163,9 +253,8 @@ export class SearchManager {
 	 */
 	public async listIndexes() {
 		await this.initializeClients();
-		this.ensureInitialized();
-		const adminClient = this.adminClient as MeiliSearch;
-		return adminClient.getIndexes();
+		const adminClient = this.requireAdminClient();
+		return adminClient.getIndexes({ limit: 1000 });
 	}
 
 	/**
@@ -176,54 +265,114 @@ export class SearchManager {
 	 * @returns A promise that resolves to an array of matching index UIDs
 	 */
 	public async getLocalizedIndexesOfEntity(name: string) {
-		await this.initializeClients();
-		this.ensureInitialized();
-		const adminClient = this.adminClient as MeiliSearch;
-		const { results: indexes } = await adminClient.getIndexes({
-			limit: 1000,
-		});
+		const { results: indexes } = await this.listIndexes();
 		const results: string[] = [];
 		for (const index of indexes) {
-			const [indexName, _] = index.uid.split("_");
+			const [indexName] = index.uid.split("_");
 			if (indexName === name) results.push(index.uid);
 		}
 		return results;
 	}
 
 	/**
-	 * Synchronizes settings for all indexes with the configured INDEX_SETTINGS.
-	 * Only updates settings that differ from current values and triggers reindex
-	 * for settings that require it (non-displayedAttributes and non-rankingRules).
-	 * Skips indexes without a corresponding entry in INDEX_SETTINGS.
+	 * Lazily ensures a localized index has its configured `INDEX_SETTINGS` applied,
+	 * deduplicating concurrent calls per index UID and caching configured UIDs in memory
+	 * only after settings tasks succeed.
+	 */
+	public ensureIndexSettings(indexUid: string): Promise<void> {
+		if (this.configuredIndexes.has(indexUid)) {
+			return Promise.resolve();
+		}
+		const pending = this.pendingIndexSettings.get(indexUid);
+		if (pending) {
+			return pending;
+		}
+
+		const taskPromise = (async () => {
+			await this.initializeClients();
+			const adminClient = this.requireAdminClient();
+
+			const [name, lang] = indexUid.split("_");
+			if (!name || !lang || !(name in INDEX_SETTINGS)) {
+				this.configuredIndexes.add(indexUid);
+				return;
+			}
+
+			const settings = INDEX_SETTINGS[name];
+			if (!settings) {
+				this.configuredIndexes.add(indexUid);
+				return;
+			}
+
+			const index = adminClient.index(indexUid);
+			try {
+				const currentSettings = await index.getSettings();
+				if (!areIndexSettingsEqual(settings, currentSettings)) {
+					const updateTask = await index.updateSettings(settings);
+					const finished = await adminClient.tasks.waitForTask(updateTask.taskUid, {
+						timeout: 10000,
+						interval: 100,
+					});
+					assertTaskSucceeded(finished, `updateSettings(${indexUid})`);
+				}
+			} catch (error) {
+				if (!isIndexNotFoundError(error)) {
+					throw error;
+				}
+				const createTask = await adminClient.createIndex(indexUid, { primaryKey: "id" });
+				const created = await adminClient.tasks.waitForTask(createTask.taskUid, {
+					timeout: 10000,
+					interval: 100,
+				});
+				assertTaskSucceeded(created, `createIndex(${indexUid})`);
+				const updateTask = await index.updateSettings(settings);
+				const updated = await adminClient.tasks.waitForTask(updateTask.taskUid, {
+					timeout: 10000,
+					interval: 100,
+				});
+				assertTaskSucceeded(updated, `updateSettings(${indexUid})`);
+			}
+
+			this.configuredIndexes.add(indexUid);
+		})().finally(() => {
+			this.pendingIndexSettings.delete(indexUid);
+		});
+
+		this.pendingIndexSettings.set(indexUid, taskPromise);
+		return taskPromise;
+	}
+
+	private async syncAllSettingsForClient(adminClient: MeiliSearch): Promise<void> {
+		const { results: indexes } = await adminClient.getIndexes({ limit: 1000 });
+		for (const index of indexes) {
+			const uid = index.uid;
+			const [name, lang] = uid.split("_");
+			if (!name || !lang || !(name in INDEX_SETTINGS)) continue;
+			const settings = INDEX_SETTINGS[name];
+			if (!settings) continue;
+			const currentSettings = await index.getSettings();
+			if (!areIndexSettingsEqual(settings, currentSettings)) {
+				const updateTask = await index.updateSettings(settings);
+				const finished = await adminClient.tasks.waitForTask(updateTask.taskUid, {
+					timeout: 10000,
+					interval: 100,
+				});
+				assertTaskSucceeded(finished, `updateSettings(${uid})`);
+			}
+			this.configuredIndexes.add(uid);
+		}
+	}
+
+	/**
+	 * Synchronizes settings for all existing indexes with the configured INDEX_SETTINGS.
+	 * Uses ordered equality for `rankingRules` and `searchableAttributes`, and applies
+	 * `updateSettings` directly without a redundant `resetSettings` double-reindex.
 	 */
 	public async syncAllSettings() {
 		if (this.adminClient === undefined) {
 			return;
 		}
-
-		const { results: indexes } = await this.listIndexes();
-		for (const index of indexes) {
-			const uid = index.uid;
-			const [name, lang] = uid.split("_");
-			if (lang === undefined) continue;
-			if (!(name in INDEX_SETTINGS)) continue;
-			const settings = INDEX_SETTINGS[name as keyof typeof INDEX_SETTINGS];
-			const currentSettings = await index.getSettings();
-			for (const [key, value] of Object.entries(settings)) {
-				if (key === "rankingRules" && !deepEqualUnordered(value, currentSettings[key])) {
-					const updateTask = await index.updateSettings(settings);
-					await this.waitForTask(updateTask.taskUid);
-				}
-				if (deepEqualUnordered(value, currentSettings[key as keyof Settings])) continue;
-				// These settings do not trigger a full reindex
-				if (["displayedAttributes", "rankingRules"].includes(key)) continue;
-				const resetTask = await index.resetSettings();
-				await this.waitForTask(resetTask.taskUid);
-				const updateTask = await index.updateSettings(settings);
-				await this.waitForTask(updateTask.taskUid);
-				break;
-			}
-		}
+		await this.syncAllSettingsForClient(this.adminClient);
 	}
 
 	/**
@@ -241,6 +390,7 @@ export class SearchManager {
 			await this.adminClient.deleteIndexIfExists(index.uid);
 			appLogger.info(`Deleted search index ${index.uid}`);
 		}
+		this.configuredIndexes.clear();
 	}
 
 	/**

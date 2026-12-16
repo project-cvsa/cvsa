@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { Elysia } from "elysia";
 import { AppError, type ErrorCode, ErrorCodeEnum } from "@cvsa/contracts";
 import { crawlerEnv } from "@cvsa/env";
@@ -18,6 +19,16 @@ function errorResponse(error: AppError): {
 	};
 }
 
+export function verifyBearerToken(
+	authorization: string | undefined,
+	expectedToken: string | undefined
+): boolean {
+	if (!expectedToken || !authorization) return false;
+	const expected = createHash("sha256").update(`Bearer ${expectedToken}`, "utf8").digest();
+	const provided = createHash("sha256").update(authorization, "utf8").digest();
+	return timingSafeEqual(provided, expected);
+}
+
 export const crawlerControlPlane = new Elysia({ name: "crawlerControlPlane", prefix: "/v2" })
 	.onError(({ code, error, status }) => {
 		if (AppError.isAppError(error)) {
@@ -34,13 +45,14 @@ export const crawlerControlPlane = new Elysia({ name: "crawlerControlPlane", pre
 		return status(500, { code: "INTERNAL_SERVER_ERROR", message: "Internal server error" });
 	})
 	.onBeforeHandle(({ headers, status }) => {
-		if (
-			!crawlerEnv.CONTROL_API_TOKEN ||
-			headers.authorization !== `Bearer ${crawlerEnv.CONTROL_API_TOKEN}`
-		) {
+		if (!verifyBearerToken(headers.authorization, crawlerEnv.CONTROL_API_TOKEN)) {
 			return status(401, { code: "UNAUTHORIZED", message: "Unauthorized" });
 		}
 	})
+	.get("/health", () => ({
+		status: "ok",
+		uptimeSec: Math.floor(process.uptime()),
+	}))
 	.group("/network-runtime", (app) => app.use(networkRuntimeRoutes))
 	.group("/tracking", (app) => app.use(trackingRoutes))
 	.group("/discovery", (app) => app.use(discoveryRoutes))

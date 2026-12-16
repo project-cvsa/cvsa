@@ -16,7 +16,7 @@ export abstract class IOutboxRepository {
 	abstract markFailed(
 		id: number,
 		lastError: string,
-		nextRetryAt: Date,
+		nextRetryAt?: Date | null,
 		tx?: TxClient
 	): Promise<OutboxEntryDto>;
 }

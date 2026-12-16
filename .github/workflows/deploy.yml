@@ -17,7 +17,6 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}
 
 jobs:
   plan:
@@ -72,15 +71,17 @@ jobs:
       - name: Build and Push Service Images
         env:
           SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           target="${{ matrix.target }}"
+          image_prefix="${REGISTRY}/$(printf '%s' "${REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           docker buildx build \
             --target "$target" \
             --cache-from type=gha,scope="cvsa-$target" \
             --cache-to type=gha,mode=max,scope="cvsa-$target" \
-            --tag "${IMAGE_PREFIX}/cvsa-${target}:${SHA_TAG}" \
-            --tag "${IMAGE_PREFIX}/cvsa-${target}:latest" \
+            --tag "${image_prefix}/cvsa-${target}:${SHA_TAG}" \
+            --tag "${image_prefix}/cvsa-${target}:latest" \
             --push .
 
   deploy:
@@ -109,7 +110,7 @@ jobs:
           fi
 
           echo "Triggering webhook: ${DEPLOY_WEBHOOK_URL} with tag: ${IMAGE_TAG}"
-          HTTP_STATUS=$(curl -fsS --max-time 15 -o /tmp/deploy-response.json -w "%{http_code}" -X POST "${AUTH_HEADER[@]}" \
+          HTTP_STATUS=$(curl -sS --max-time 15 -o /tmp/deploy-response.json -w "%{http_code}" -X POST "${AUTH_HEADER[@]}" \
             -H "Content-Type: application/json" \
             -d "$(jq -cn --arg tag "$IMAGE_TAG" --argjson services "$SERVICES" '{tag:$tag,services:$services}')" \
             "${DEPLOY_WEBHOOK_URL}")

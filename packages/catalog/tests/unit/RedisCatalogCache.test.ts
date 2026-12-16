@@ -49,4 +49,23 @@ describe("RedisCatalogCache", () => {
 		expect(async () => await cache.set("any-key", "value")).not.toThrow();
 		expect(async () => await cache.delete("any-key")).not.toThrow();
 	});
+
+	it("enforces default 86400s TTL fallback when ttlSeconds is missing or non-positive", async () => {
+		const recordedTtls: number[] = [];
+		const mockRedis: Partial<Redis> = {
+			set: (async (_key: string, _value: string, _mode: string, ttl: number) => {
+				recordedTtls.push(ttl);
+				return "OK";
+			}) as unknown as Redis["set"],
+		};
+
+		const cache = new RedisCatalogCache(mockRedis as unknown as Redis);
+		await cache.set("k1", { a: 1 });
+		await cache.set("k2", { a: 2 }, 0);
+		await cache.set("k3", { a: 3 }, -50);
+		await cache.set("k4", { a: 4 }, Number.NaN);
+		await cache.set("k5", { a: 5 }, 120.9);
+
+		expect(recordedTtls).toEqual([86_400, 86_400, 86_400, 86_400, 120]);
+	});
 });

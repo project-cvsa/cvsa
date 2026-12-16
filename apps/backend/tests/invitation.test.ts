@@ -3,7 +3,12 @@ import { treaty } from "@elysiajs/eden";
 import { app } from "@/index";
 import { db, role, user as userTable } from "@cvsa/db";
 import { eq } from "drizzle-orm";
-import { createSession, ensureEditorRole, ensureOwnerRole } from "@cvsa/authentication";
+import {
+	createSession,
+	ensureAdminRole,
+	ensureEditorRole,
+	ensureOwnerRole,
+} from "@cvsa/authentication";
 
 const api = treaty(app);
 const rand = () => Math.random().toString(36).slice(2, 8);
@@ -46,7 +51,46 @@ async function setupEditorUser() {
 	return { editor, session, token: session.token };
 }
 
+async function setupAdminUser() {
+	const adminRole = await ensureAdminRole();
+	const [admin] = await db
+		.insert(userTable)
+		.values({
+			id: `u_admin_${rand()}`,
+			username: `admin_${rand()}`,
+			displayUsername: `admin_${rand()}`,
+			name: "Admin User",
+			roleId: adminRole.id,
+			reputation: 0,
+			emailVerified: false,
+		})
+		.returning();
+
+	const session = await createSession(admin.id);
+	return { admin, session, token: session.token };
+}
+
 describe("Invitation Code & Registration Flow", () => {
+	test("admin cannot create an OWNER invitation code (403)", async () => {
+		await ensureOwnerRole();
+		const { token } = await setupAdminUser();
+
+		const res = await api.v2.admin.invitations.post(
+			{
+				code: `ADMIN-OWNER-${rand().toUpperCase()}`,
+				roleName: "OWNER",
+				maxUses: 1,
+			},
+			{
+				headers: { authorization: `Bearer ${token}` },
+			}
+		);
+		expect(res.status).toBe(403);
+		expect(res.error?.value).toMatchObject({
+			code: "FORBIDDEN",
+		});
+	});
+
 	test("editor cannot access invitation admin management (403)", async () => {
 		const { token } = await setupEditorUser();
 
