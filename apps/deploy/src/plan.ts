@@ -54,10 +54,14 @@ export async function defaultGitDiff(base: string, head: string): Promise<string
 		.filter((line) => line.length > 0);
 }
 
-export async function defaultTurboAffected(base: string, head: string): Promise<string[]> {
+export async function defaultTurboAffected(
+	base: string,
+	head: string,
+	bunxBin = "bunx"
+): Promise<string[]> {
 	const proc = Bun.spawn(
 		[
-			"bunx",
+			bunxBin,
 			"--bun",
 			"turbo",
 			"ls",
@@ -69,6 +73,11 @@ export async function defaultTurboAffected(base: string, head: string): Promise<
 		{
 			stdout: "pipe",
 			stderr: "pipe",
+			env: {
+				...process.env,
+				TURBO_SCM_BASE: base,
+				TURBO_SCM_HEAD: head,
+			},
 		}
 	);
 	const [stdout, stderr] = await Promise.all([
@@ -129,6 +138,7 @@ export async function planReleaseTargets(options: PlanOptions = {}): Promise<Sup
 	const affected = new Set(affectedPackageNames);
 
 	if (affected.has("@cvsa/crawler")) affected.add("@cvsa/backend");
+	if (affected.has("@cvsa/embedding")) affected.add("@cvsa/backend");
 	if (affected.has("@cvsa/backend")) affected.add("@cvsa/web");
 
 	return allServices.filter((service) => affected.has(`@cvsa/${service}`));

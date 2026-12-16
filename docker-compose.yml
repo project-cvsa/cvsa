@@ -9,6 +9,12 @@
 # Variables and ports can be customized in `.env` (copied from `.env.example`).
 # Docker Compose automatically loads `.env` from the project root.
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   web:
     image: ${IMAGE_REGISTRY:-ghcr.io/project-cvsa}/cvsa-web:${IMAGE_TAG:-latest}
@@ -20,6 +26,7 @@ services:
         PUBLIC_API_URL: ${PUBLIC_API_URL:-}
     container_name: cvsa-web
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "${WEB_BIND_IP:-127.0.0.1}:${WEB_PORT:-10199}:10199"
     env_file:
@@ -66,6 +73,7 @@ services:
     container_name: cvsa-backend
     restart: unless-stopped
     stop_grace_period: 30s
+    logging: *default-logging
     ports:
       - "${BACKEND_BIND_IP:-127.0.0.1}:${BACKEND_PORT:-16412}:16412"
     env_file:
@@ -91,7 +99,7 @@ services:
       WEB_ORIGINS: ${WEB_ORIGINS:-}
       SITE_ADDRESS: ${SITE_ADDRESS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-cvsa-backend}
+      OTEL_SERVICE_NAME: ${BACKEND_OTEL_SERVICE_NAME:-cvsa-backend}
     depends_on:
       db:
         condition: service_healthy
@@ -113,6 +121,7 @@ services:
     container_name: cvsa-crawler
     restart: unless-stopped
     stop_grace_period: 30s
+    logging: *default-logging
     ports:
       - "${CRAWLER_BIND_IP:-127.0.0.1}:${CRAWLER_PORT:-16413}:16413"
     env_file:
@@ -129,7 +138,9 @@ services:
       CRAWLER_MODEL_DIR: /app/model
       HF_HOME: /app/model/.cache/huggingface
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-cvsa-crawler}
+      OTEL_SERVICE_NAME: ${CRAWLER_OTEL_SERVICE_NAME:-cvsa-crawler}
+      SIGNOZ_API_URL: ${SIGNOZ_API_URL:-}
+      SIGNOZ_API_KEY: ${SIGNOZ_API_KEY:-}
     volumes:
       - ${MODEL_DIR:-./model}:/app/model
     deploy:
@@ -152,6 +163,7 @@ services:
       target: embedding
     container_name: cvsa-embedding
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "${EMBEDDING_BIND_IP:-127.0.0.1}:${EMBEDDING_PORT:-14900}:14900"
     env_file:
@@ -173,6 +185,7 @@ services:
     image: postgres:18-alpine
     container_name: cvsa-db
     restart: always
+    logging: *default-logging
     ports:
       - "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     environment:
@@ -207,6 +220,7 @@ services:
     image: timescale/timescaledb:latest-pg17
     container_name: cvsa-snapshot-db
     restart: always
+    logging: *default-logging
     ports:
       - "${SNAPSHOT_DB_BIND_IP:-127.0.0.1}:${SNAPSHOT_DB_PORT:-5433}:5432"
     environment:
@@ -240,6 +254,7 @@ services:
     image: getmeili/meilisearch:v1.40
     container_name: cvsa-meili
     restart: always
+    logging: *default-logging
     ports:
       - "${MEILI_BIND_IP:-127.0.0.1}:${MEILI_PORT:-7700}:7700"
     environment:
@@ -262,6 +277,7 @@ services:
     image: redis:7-alpine
     container_name: cvsa-redis
     restart: always
+    logging: *default-logging
     ports:
       - "${REDIS_BIND_IP:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     command:
@@ -289,6 +305,7 @@ services:
     image: redis:7-alpine
     container_name: cvsa-redis-cache
     restart: always
+    logging: *default-logging
     ports:
       - "${REDIS_CACHE_BIND_IP:-127.0.0.1}:${REDIS_CACHE_PORT:-6380}:6379"
     command:

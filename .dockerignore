@@ -7,3 +7,9 @@ dist
 .astro
 model
 *.log
+.env
+.env.*
+**/.env
+**/.env.*
+!.env*.example
+!**/.env*.example

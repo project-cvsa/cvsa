@@ -51,13 +51,25 @@ fi
 echo "Installing cvsa-deploy.service for user '${target_user}' (${target_group}) at '${project_root}'"
 
 current_path="${PATH}"
-sed \
-	-e "s|%USER%|${target_user}|g" \
-	-e "s|%GROUP%|${target_group}|g" \
-	-e "s|%WORKING_DIR%|${project_root}|g" \
-	-e "s|%BUN_PATH%|${bun_bin}|g" \
-	-e "s|%PATH%|${current_path}|g" \
-	"${template_file}" | sudo tee "${target_file}" > /dev/null
+rendered_unit="$(
+	TEMPLATE_FILE="${template_file}" \
+	TARGET_USER="${target_user}" \
+	TARGET_GROUP="${target_group}" \
+	PROJECT_ROOT="${project_root}" \
+	BUN_BIN="${bun_bin}" \
+	CURRENT_PATH="${current_path}" \
+	"${bun_bin}" -e '
+		const template = await Bun.file(process.env.TEMPLATE_FILE ?? "").text();
+		const rendered = template
+			.replaceAll("%USER%", () => process.env.TARGET_USER ?? "")
+			.replaceAll("%GROUP%", () => process.env.TARGET_GROUP ?? "")
+			.replaceAll("%WORKING_DIR%", () => process.env.PROJECT_ROOT ?? "")
+			.replaceAll("%BUN_PATH%", () => process.env.BUN_BIN ?? "")
+			.replaceAll("%PATH%", () => process.env.CURRENT_PATH ?? "");
+		process.stdout.write(rendered);
+	'
+)"
+printf '%s\n' "${rendered_unit}" | sudo tee "${target_file}" > /dev/null
 
 sudo systemctl daemon-reload
 
